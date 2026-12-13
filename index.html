@@ -2,6 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -115,6 +118,15 @@ h2 #count{color:var(--muted);font-weight:400;font-size:13px;letter-spacing:.05em
 #setupStatus{font-size:13px;color:var(--muted);margin-top:12px;min-height:18px}
 .empty{color:var(--muted);font-size:14px;text-align:center;padding:34px 0;font-family:var(--serif);letter-spacing:.08em}
 footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;margin-top:34px;font-family:var(--serif)}
+#updateBanner{
+  position:fixed;left:50%;transform:translateX(-50%);z-index:50;
+  bottom:calc(18px + env(safe-area-inset-bottom));
+  background:var(--ink);color:var(--paper);border-radius:999px;
+  padding:11px 20px;font-size:14px;font-weight:600;letter-spacing:.04em;
+  box-shadow:0 12px 32px -10px rgba(0,0,0,.45);cursor:pointer;white-space:nowrap;
+  animation:rise .4s ease both;
+}
+#updateBanner:active{transform:translateX(-50%) scale(.97)}
 @media (min-width:760px){
   body{padding-top:52px}
   h1{font-size:31px}
@@ -176,7 +188,52 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 </div>
 <footer>抓 住 瞬 间</footer>
 </div>
+<div id="updateBanner" class="hidden" role="button">有新版本，点此刷新</div>
 <script>
+// 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
+// 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
+const BUILD_VERSION="20261213.1549";
+let updateBannerShown=false;
+async function checkForUpdate(){
+  if(updateBannerShown)return;
+  try{
+    const r=await fetch("version.json?t="+Date.now(),{cache:"no-store"});
+    if(!r.ok)return;
+    const d=await r.json();
+    if(d.version&&d.version!==BUILD_VERSION){
+      updateBannerShown=true;
+      const b=document.getElementById("updateBanner");
+      b.classList.remove("hidden");
+      b.onclick=()=>{
+        // 带版本号跳转，绕过缓存；输入内容先存草稿，刷新后恢复，令牌在 localStorage 不受影响
+        try{
+          const draft={};
+          for(const id of["composer","noteInput","sourceInput"]){
+            const el=document.getElementById(id);
+            if(el&&el.value)draft[id]=el.value;
+          }
+          if(Object.keys(draft).length)sessionStorage.setItem("frag_draft",JSON.stringify(draft));
+        }catch(e){}
+        location.replace(location.pathname+"?v="+encodeURIComponent(d.version));
+      };
+    }
+  }catch(e){}
+}
+checkForUpdate();
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkForUpdate();});
+window.addEventListener("pageshow",checkForUpdate);
+try{
+  const draft=JSON.parse(sessionStorage.getItem("frag_draft")||"null");
+  if(draft){
+    sessionStorage.removeItem("frag_draft");
+    window.addEventListener("DOMContentLoaded",()=>{
+      for(const[id,val]of Object.entries(draft)){
+        const el=document.getElementById(id);
+        if(el&&!el.value)el.value=val;
+      }
+    });
+  }
+}catch(e){}
 const OWNER="wanfanghou",REPO="fragment-data",PATH="fragments.json";
 let token=localStorage.getItem("frag_token")||"";
 let fragments=[],sha=null,reviewId=null;
