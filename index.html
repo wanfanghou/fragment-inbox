@@ -192,7 +192,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261213.1549";
+const BUILD_VERSION="20261213.1556";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -240,24 +240,55 @@ let fragments=[],sha=null,reviewId=null;
 const $=id=>document.getElementById(id);
 const esc=s=>(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function setStatus(msg,err){const el=$("status");el.textContent=msg||"";el.className=err?"err":"";}
-function b64encode(str){return btoa(String.fromCharCode(...new TextEncoder().encode(str)));}
+function b64encode(str){const bytes=new TextEncoder().encode(str);let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));return btoa(bin);}
 function b64decode(b64){const bin=atob(b64.replace(/\n/g,""));return new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));}
 async function api(method,body){
-  const r=await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/${PATH}`,{
-    method,headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","Content-Type":"application/json"},
+  const url=`https://api.github.com/repos/${OWNER}/${REPO}/contents/${PATH}`+(method==="GET"?"?t="+Date.now():"");
+  const r=await fetch(url,{
+    method,cache:"no-store",headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","Content-Type":"application/json"},
     body:body?JSON.stringify(body):undefined});
-  if(!r.ok)throw new Error("GitHub 返回 "+r.status+(r.status===401?"（令牌无效或过期）":r.status===404?"（仓库或文件不存在，检查令牌授权范围）":""));
+  if(!r.ok){const e=new Error("GitHub 返回 "+r.status+(r.status===401?"（令牌无效或过期）":r.status===404?"（仓库或文件不存在，检查令牌授权范围）":""));e.status=r.status;throw e;}
   return r.json();
 }
-async function load(){
+async function fetchFresh(){
   const d=await api("GET");
-  sha=d.sha;
-  fragments=JSON.parse(b64decode(d.content));
-  if(!Array.isArray(fragments))fragments=[];
+  let list=JSON.parse(b64decode(d.content));
+  if(!Array.isArray(list))list=[];
+  return{sha:d.sha,list};
 }
-async function persist(msg){
-  const d=await api("PUT",{message:msg||"update fragments",content:b64encode(JSON.stringify(fragments,null,2)),sha});
-  sha=d.content.sha;
+async function load(){
+  const fresh=await fetchFresh();
+  sha=fresh.sha;fragments=fresh.list;
+}
+// 所有写入串行排队，避免本页内的并发写（保存 vs 回顾计数）互相撞 sha
+let writeQueue=Promise.resolve();
+function persist(msg,mutator){
+  const run=()=>writeWithRetry(msg,mutator);
+  const p=writeQueue.then(run,run);
+  writeQueue=p.catch(()=>{});
+  return p;
+}
+// 写入前重新拉取最新文件，把变更合并进去再写；409（sha 冲突）时自动重试
+async function writeWithRetry(msg,mutator){
+  let lastErr=null;
+  for(let attempt=0;attempt<3;attempt++){
+    if(attempt)await new Promise(r=>setTimeout(r,400*attempt));
+    const fresh=await fetchFresh();
+    const next=mutator(fresh.list.map(f=>({...f})));
+    if(next===null){ // 无需写入（如链接已存在、条目已被删）：同步本地到最新即可
+      fragments=fresh.list;sha=fresh.sha;return{noop:true};
+    }
+    try{
+      const d=await api("PUT",{message:msg||"update fragments",content:b64encode(JSON.stringify(next,null,2)),sha:fresh.sha});
+      fragments=next;sha=d.content.sha;
+      return{noop:false};
+    }catch(e){
+      lastErr=e;
+      if(e.status!==409)throw e;
+      // 409 = 文件刚被别的设备/标签页更新，循环回去重新拉取、合并、再写
+    }
+  }
+  throw new Error("保存冲突：数据刚被其他设备更新，已自动重试仍未成功，请刷新页面后再试一次。");
 }
 function fmtDate(iso){const d=new Date(iso);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function metaHTML(f){
@@ -283,7 +314,13 @@ function shuffle(){
   for(let i=0;i<pool.length;i++){r-=weights[i];if(r<=0){pick=pool[i];break;}}
   pick.review_count=(pick.review_count||0)+1;
   showReview(pick);
-  persist("review "+pick.id).catch(()=>{});
+  const pickId=pick.id;
+  persist("review "+pickId,list=>{
+    const f=list.find(x=>x.id===pickId);
+    if(!f)return null;
+    f.review_count=(f.review_count||0)+1;
+    return list;
+  }).catch(()=>{});
 }
 function render(){
   const q=$("searchInput").value.trim().toLowerCase();
@@ -304,16 +341,28 @@ window.editFrag=async id=>{
   const f=fragments.find(x=>x.id===id);if(!f)return;
   const text=prompt("修改碎片内容：",f.text);if(text===null||!text.trim())return;
   const note=prompt("为什么打动我（可空）：",f.note||"");if(note===null)return;
-  f.text=text.trim();f.note=note.trim();
-  try{await persist("edit fragment");render();if(reviewId===id)showReview(f);setStatus("已保存。");}
-  catch(e){setStatus(e.message,true);}
+  try{
+    await persist("edit fragment",list=>{
+      const t=list.find(x=>x.id===id);
+      if(!t)return null;
+      t.text=text.trim();t.note=note.trim();
+      return list;
+    });
+    render();
+    if(reviewId===id){const cur=fragments.find(x=>x.id===id);if(cur)showReview(cur);}
+    setStatus("已保存。");
+  }catch(e){setStatus(e.message,true);}
 };
 window.delFrag=async id=>{
   const f=fragments.find(x=>x.id===id);if(!f)return;
   if(!confirm("删除这条碎片？\n\n"+f.text.slice(0,80)))return;
-  fragments=fragments.filter(x=>x.id!==id);
-  try{await persist("delete fragment");render();if(reviewId===id)shuffle();setStatus("已删除。");}
-  catch(e){setStatus(e.message,true);}
+  try{
+    await persist("delete fragment",list=>{
+      if(!list.some(x=>x.id===id))return null;
+      return list.filter(x=>x.id!==id);
+    });
+    render();if(reviewId===id)shuffle();setStatus("已删除。");
+  }catch(e){setStatus(e.message,true);}
 };
 async function parseLink(url){
   const m=url.match(/(?:x\.com|twitter\.com)\/(?:#!\/)?(\w+)\/status(?:es)?\/(\d+)/);
@@ -355,21 +404,31 @@ $("composer").addEventListener("input",async()=>{
   }else if(!urlMatch){pendingLink=null;setStatus("");}
   else{pendingLink={text:"",source:"",url:urlMatch[0]};}
 });
+let saving=false;
 $("saveBtn").onclick=async()=>{
+  if(saving)return;
   let text=$("composer").value.trim();
   const note=$("noteInput").value.trim(),source=$("sourceInput").value.trim();
   let url=pendingLink?pendingLink.url:"";
   if(!text&&url)text=url;
   if(!text){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
   if(url&&fragments.some(f=>f.url===url)){setStatus("这条链接已经存过了，不重复存。",true);return;}
-  $("saveBtn").disabled=true;setStatus("保存中…");
-  fragments.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,note,source,url,created_at:new Date().toISOString(),review_count:0});
+  saving=true;$("saveBtn").disabled=true;setStatus("保存中…");
+  const entry={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,note,source,url,created_at:new Date().toISOString(),review_count:0};
+  let duplicate=false;
   try{
-    await persist("add fragment");
-    $("composer").value="";$("noteInput").value="";$("sourceInput").value="";pendingLink=null;
-    render();setStatus("存好了。");
-  }catch(e){fragments.pop();setStatus(e.message,true);}
-  $("saveBtn").disabled=false;
+    await persist("add fragment",list=>{
+      if(url&&list.some(f=>f.url===url)){duplicate=true;return null;}
+      if(!list.some(f=>f.id===entry.id))list.push(entry);
+      return list;
+    });
+    if(duplicate){render();setStatus("这条链接已经存过了，不重复存。",true);}
+    else{
+      $("composer").value="";$("noteInput").value="";$("sourceInput").value="";pendingLink=null;
+      render();setStatus("存好了。");
+    }
+  }catch(e){setStatus(e.message,true);}
+  saving=false;$("saveBtn").disabled=false;
 };
 $("shuffleBtn").onclick=shuffle;
 $("searchInput").addEventListener("input",render);
