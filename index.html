@@ -6,48 +6,133 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="碎片">
-<meta name="theme-color" content="#faf8f4">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f1e7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171512">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.svg">
 <title>碎片收件箱</title>
 <style>
-:root{--bg:#faf8f4;--card:#fff;--ink:#22201c;--muted:#8a857a;--line:#e8e2d6;--accent:#b03a2e;--accent-soft:#f7e9e6}
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);padding:20px 16px 60px;max-width:640px;margin:0 auto}
-h1{font-size:22px;letter-spacing:.05em;margin-bottom:4px}
-.sub{color:var(--muted);font-size:13px;margin-bottom:18px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
-textarea,input[type=text],input[type=password],input[type=search]{width:100%;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:16px;font-family:inherit;background:#fffdf9;color:var(--ink)}
-textarea{min-height:84px;resize:vertical;line-height:1.55}
-.row{display:flex;gap:8px;margin-top:10px}
-.row input{flex:1}
-button{border:none;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer;font-family:inherit}
-.btn-primary{background:var(--accent);color:#fff;font-weight:600}
-.btn-ghost{background:var(--accent-soft);color:var(--accent)}
-.btn-plain{background:transparent;color:var(--muted);padding:6px 8px;font-size:13px}
-button:disabled{opacity:.5}
-#status{font-size:13px;color:var(--muted);margin-top:10px;min-height:18px}
+/* fragment-inbox · paper & vermillion edition */
+:root{
+  --paper:#f6f1e7;--paper2:#efe7d8;--card:#fffdf7;--card2:#fdf9ef;
+  --ink:#2b2620;--ink2:#5c554a;--muted:#9a9181;--line:#e6dcc8;--line2:#efe6d2;
+  --accent:#b03a2e;--accent-deep:#93301f;--accent-soft:#f6e7e1;--accent-glow:rgba(176,58,46,.14);
+  --shadow:0 1px 2px rgba(84,66,40,.05),0 8px 28px -12px rgba(84,66,40,.18);
+  --shadow-hero:0 2px 4px rgba(84,66,40,.06),0 24px 48px -20px rgba(120,72,40,.35);
+  --serif:"Songti SC","STSong","Noto Serif SC",Georgia,"SimSun",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --paper:#171512;--paper2:#1d1a16;--card:#211e1a;--card2:#26221d;
+    --ink:#ece4d4;--ink2:#b8ae9c;--muted:#7e7666;--line:#35302a;--line2:#2c2822;
+    --accent:#d96a55;--accent-deep:#e07a63;--accent-soft:#38241f;--accent-glow:rgba(217,106,85,.16);
+    --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 30px -14px rgba(0,0,0,.55);
+    --shadow-hero:0 2px 4px rgba(0,0,0,.35),0 26px 52px -22px rgba(0,0,0,.7);
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html{scroll-behavior:smooth}
+body{
+  font-family:var(--sans);color:var(--ink);min-height:100vh;
+  background:
+    radial-gradient(1100px 520px at 85% -8%,var(--accent-glow),transparent 60%),
+    radial-gradient(900px 600px at -10% 12%,rgba(196,154,92,.10),transparent 55%),
+    linear-gradient(180deg,var(--paper),var(--paper2));
+  padding:max(28px,env(safe-area-inset-top)) 18px calc(72px + env(safe-area-inset-bottom));
+}
+.wrap{max-width:660px;margin:0 auto}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+header{display:flex;align-items:flex-end;gap:14px;margin:6px 2px 26px;animation:rise .5s ease both}
+.seal{
+  flex:none;width:46px;height:46px;border-radius:9px;display:grid;place-items:center;
+  background:linear-gradient(145deg,#c24534,var(--accent-deep));color:#fdf3e7;
+  font-family:var(--serif);font-size:24px;font-weight:700;line-height:1;
+  box-shadow:0 6px 16px -6px rgba(147,48,31,.65),inset 0 1px 0 rgba(255,255,255,.25);
+  transform:rotate(-3deg);
+}
+h1{font-family:var(--serif);font-size:27px;font-weight:700;letter-spacing:.14em;line-height:1.15}
+.sub{color:var(--muted);font-size:13px;margin-top:5px;letter-spacing:.04em}
+.card{
+  background:linear-gradient(180deg,var(--card),var(--card2));
+  border:1px solid var(--line);border-radius:18px;padding:22px;
+  margin-bottom:18px;box-shadow:var(--shadow);animation:rise .55s ease both;
+}
+.card:nth-of-type(2){animation-delay:.06s}.card:nth-of-type(3){animation-delay:.12s}
+textarea,input[type=text],input[type=password],input[type=search]{
+  width:100%;border:1px solid var(--line);border-radius:12px;padding:13px 15px;
+  font-size:16px;font-family:inherit;color:var(--ink);background:transparent;
+  transition:border-color .18s,box-shadow .18s,background .18s;outline:none;
+}
+textarea{min-height:92px;resize:vertical;line-height:1.65;font-family:var(--serif);font-size:17px}
+textarea::placeholder,input::placeholder{color:var(--muted)}
+textarea:focus,input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-glow);background:var(--card)}
+.row{display:flex;gap:10px;margin-top:12px;align-items:stretch}
+.row input{flex:1;min-width:0}
+button{border:none;border-radius:12px;padding:12px 20px;font-size:15px;cursor:pointer;font-family:inherit;transition:transform .12s,box-shadow .18s,background .18s,opacity .18s}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.45;cursor:default}
+.btn-primary{
+  background:linear-gradient(145deg,#c24534,var(--accent-deep));color:#fdf3e7;font-weight:600;letter-spacing:.12em;
+  box-shadow:0 8px 20px -8px rgba(147,48,31,.7),inset 0 1px 0 rgba(255,255,255,.22);
+}
+.btn-primary:hover{box-shadow:0 10px 24px -8px rgba(147,48,31,.8),inset 0 1px 0 rgba(255,255,255,.22)}
+.btn-ghost{background:var(--accent-soft);color:var(--accent);font-weight:600;letter-spacing:.08em}
+.btn-ghost:hover{background:var(--accent-glow)}
+.btn-plain{background:transparent;color:var(--muted);padding:6px 10px;font-size:13px;border-radius:8px}
+.btn-plain:hover{color:var(--accent);background:var(--accent-soft)}
+#status{font-size:13px;color:var(--muted);margin-top:12px;min-height:18px;letter-spacing:.02em}
 #status.err{color:var(--accent)}
-.review-label{font-size:12px;color:var(--accent);letter-spacing:.2em;margin-bottom:10px}
-.review-text{font-family:Georgia,"Songti SC","SimSun",serif;font-size:21px;line-height:1.6}
-.review-note{margin-top:10px;color:#5c574d;font-size:14px;line-height:1.6}
-.meta{margin-top:12px;font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap;align-items:center}
-.meta a{color:var(--accent);text-decoration:none}
-.frag{padding:14px 0;border-bottom:1px solid var(--line)}
+/* random review hero */
+#reviewCard{position:relative;overflow:hidden;padding:30px 28px 24px;box-shadow:var(--shadow-hero)}
+#reviewCard::before{
+  content:"\201C";position:absolute;top:-38px;right:6px;font-family:Georgia,serif;
+  font-size:190px;line-height:1;color:var(--accent);opacity:.09;pointer-events:none;
+}
+#reviewCard::after{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg,var(--accent),transparent 130%)}
+.review-label{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--accent);letter-spacing:.42em;font-weight:600;margin-bottom:18px}
+.review-label::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+.review-text{font-family:var(--serif);font-size:23px;line-height:1.72;font-weight:600;white-space:pre-wrap;word-break:break-word}
+.review-note{margin-top:16px;color:var(--ink2);font-size:14.5px;line-height:1.7;font-family:var(--serif)}
+.meta{margin-top:18px;font-size:12.5px;color:var(--muted);display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center;letter-spacing:.03em}
+.meta a{color:var(--accent);text-decoration:none;font-weight:600;border-bottom:1px solid var(--accent-glow);padding-bottom:1px}
+.meta a:hover{border-bottom-color:var(--accent)}
+#reviewCard .row{margin-top:20px}
+#shuffleBtn{padding:11px 26px;border-radius:999px}
+/* list */
+h2{font-family:var(--serif);font-size:17px;letter-spacing:.14em;margin-bottom:14px;display:flex;align-items:baseline;gap:8px}
+h2 #count{color:var(--muted);font-weight:400;font-size:13px;letter-spacing:.05em;font-family:var(--sans)}
+#searchInput{margin-bottom:6px;border-radius:999px;padding-left:18px}
+.frag{padding:18px 2px 14px;border-bottom:1px dashed var(--line);animation:rise .4s ease both}
 .frag:last-child{border-bottom:none}
-.frag-text{font-family:Georgia,"Songti SC","SimSun",serif;font-size:16px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
-.frag-note{margin-top:6px;color:#5c574d;font-size:13px;line-height:1.55;white-space:pre-wrap}
-.tools{margin-top:6px}
-h2{font-size:15px;margin-bottom:10px}
-.hidden{display:none}
-#setup p{font-size:14px;line-height:1.7;color:#5c574d;margin-bottom:10px}
+.frag-text{font-family:var(--serif);font-size:16.5px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
+.frag-note{margin-top:8px;color:var(--ink2);font-size:13.5px;line-height:1.65;white-space:pre-wrap;font-family:var(--serif)}
+.frag .meta{margin-top:10px}
+.tools{margin-top:4px;margin-left:-10px}
+.hidden{display:none!important}
+#setup p{font-size:14px;line-height:1.8;color:var(--ink2);margin-bottom:12px}
 #setup a{color:var(--accent)}
-.empty{color:var(--muted);font-size:14px;text-align:center;padding:20px 0}
+#setupStatus{font-size:13px;color:var(--muted);margin-top:12px;min-height:18px}
+.empty{color:var(--muted);font-size:14px;text-align:center;padding:34px 0;font-family:var(--serif);letter-spacing:.08em}
+footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;margin-top:34px;font-family:var(--serif)}
+@media (min-width:760px){
+  body{padding-top:52px}
+  h1{font-size:31px}
+  .review-text{font-size:25px}
+  .card{padding:26px}
+  #reviewCard{padding:36px 36px 28px}
+}
 </style>
 </head>
 <body>
-<h1>碎片收件箱</h1>
-<div class="sub">随手抓，不分类。数据存在你的私有仓库 fragment-data 里。</div>
+<div class="wrap">
+<header>
+  <div class="seal">碎</div>
+  <div>
+    <h1>碎片收件箱</h1>
+    <div class="sub">随手抓，不分类 · 数据存在你的私有仓库 fragment-data 里</div>
+  </div>
+</header>
 
 <div class="card hidden" id="setup">
   <h2>第一次使用：连接你的数据仓库</h2>
@@ -72,7 +157,7 @@ h2{font-size:15px;margin-bottom:10px}
   </div>
 
   <div class="card" id="reviewCard">
-    <div class="review-label">随 机 回 顾</div>
+    <div class="review-label">随机回顾</div>
     <div class="review-text" id="reviewText"></div>
     <div class="review-note" id="reviewNote"></div>
     <div class="meta" id="reviewMeta"></div>
@@ -80,7 +165,7 @@ h2{font-size:15px;margin-bottom:10px}
   </div>
 
   <div class="card">
-    <h2>全部碎片 <span id="count" style="color:var(--muted);font-weight:normal"></span></h2>
+    <h2>全部碎片 <span id="count"></span></h2>
     <input type="search" id="searchInput" placeholder="搜索关键词…">
     <div id="list"></div>
     <div class="row">
@@ -89,7 +174,8 @@ h2{font-size:15px;margin-bottom:10px}
     </div>
   </div>
 </div>
-
+<footer>抓 住 瞬 间</footer>
+</div>
 <script>
 const OWNER="wanfanghou",REPO="fragment-data",PATH="fragments.json";
 let token=localStorage.getItem("frag_token")||"";
