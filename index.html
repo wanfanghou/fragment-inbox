@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="碎片">
+<meta name="theme-color" content="#faf8f4">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>碎片收件箱</title>
+<style>
+:root{--bg:#faf8f4;--card:#fff;--ink:#22201c;--muted:#8a857a;--line:#e8e2d6;--accent:#b03a2e;--accent-soft:#f7e9e6}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);padding:20px 16px 60px;max-width:640px;margin:0 auto}
+h1{font-size:22px;letter-spacing:.05em;margin-bottom:4px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+textarea,input[type=text],input[type=password],input[type=search]{width:100%;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:16px;font-family:inherit;background:#fffdf9;color:var(--ink)}
+textarea{min-height:84px;resize:vertical;line-height:1.55}
+.row{display:flex;gap:8px;margin-top:10px}
+.row input{flex:1}
+button{border:none;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer;font-family:inherit}
+.btn-primary{background:var(--accent);color:#fff;font-weight:600}
+.btn-ghost{background:var(--accent-soft);color:var(--accent)}
+.btn-plain{background:transparent;color:var(--muted);padding:6px 8px;font-size:13px}
+button:disabled{opacity:.5}
+#status{font-size:13px;color:var(--muted);margin-top:10px;min-height:18px}
+#status.err{color:var(--accent)}
+.review-label{font-size:12px;color:var(--accent);letter-spacing:.2em;margin-bottom:10px}
+.review-text{font-family:Georgia,"Songti SC","SimSun",serif;font-size:21px;line-height:1.6}
+.review-note{margin-top:10px;color:#5c574d;font-size:14px;line-height:1.6}
+.meta{margin-top:12px;font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.meta a{color:var(--accent);text-decoration:none}
+.frag{padding:14px 0;border-bottom:1px solid var(--line)}
+.frag:last-child{border-bottom:none}
+.frag-text{font-family:Georgia,"Songti SC","SimSun",serif;font-size:16px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.frag-note{margin-top:6px;color:#5c574d;font-size:13px;line-height:1.55;white-space:pre-wrap}
+.tools{margin-top:6px}
+h2{font-size:15px;margin-bottom:10px}
+.hidden{display:none}
+#setup p{font-size:14px;line-height:1.7;color:#5c574d;margin-bottom:10px}
+#setup a{color:var(--accent)}
+.empty{color:var(--muted);font-size:14px;text-align:center;padding:20px 0}
+</style>
+</head>
+<body>
+<h1>碎片收件箱</h1>
+<div class="sub">随手抓，不分类。数据存在你的私有仓库 fragment-data 里。</div>
+
+<div class="card hidden" id="setup">
+  <h2>第一次使用：连接你的数据仓库</h2>
+  <p>需要一个 GitHub 访问令牌（fine-grained token），只授权 <b>fragment-data</b> 这一个仓库的 Contents 读写。令牌只存在这台设备的浏览器里，不会上传到任何地方。</p>
+  <p>生成方法：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token。Repository access 选 <b>Only select repositories → fragment-data</b>；Permissions 里 <b>Contents 选 Read and write</b>，其余不动；过期时间选长一点（比如 1 年）。</p>
+  <input type="password" id="tokenInput" placeholder="粘贴令牌（github_pat_ 开头）" autocomplete="off">
+  <div class="row"><button class="btn-primary" id="connectBtn">连接</button></div>
+  <div id="setupStatus"></div>
+</div>
+
+<div id="app" class="hidden">
+  <div class="card">
+    <textarea id="composer" placeholder="粘贴一句话、一个链接，或写下刚想到的……"></textarea>
+    <div class="row">
+      <input type="text" id="noteInput" placeholder="为什么打动我（可选）">
+    </div>
+    <div class="row">
+      <input type="text" id="sourceInput" placeholder="出处（可选）">
+      <button class="btn-primary" id="saveBtn">存下</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card" id="reviewCard">
+    <div class="review-label">随 机 回 顾</div>
+    <div class="review-text" id="reviewText"></div>
+    <div class="review-note" id="reviewNote"></div>
+    <div class="meta" id="reviewMeta"></div>
+    <div class="row"><button class="btn-ghost" id="shuffleBtn">换一条</button></div>
+  </div>
+
+  <div class="card">
+    <h2>全部碎片 <span id="count" style="color:var(--muted);font-weight:normal"></span></h2>
+    <input type="search" id="searchInput" placeholder="搜索关键词…">
+    <div id="list"></div>
+    <div class="row">
+      <button class="btn-ghost" id="exportBtn">导出 Markdown</button>
+      <button class="btn-plain" id="disconnectBtn">断开连接（清除本机令牌）</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const OWNER="wanfanghou",REPO="fragment-data",PATH="fragments.json";
+let token=localStorage.getItem("frag_token")||"";
+let fragments=[],sha=null,reviewId=null;
+const $=id=>document.getElementById(id);
+const esc=s=>(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function setStatus(msg,err){const el=$("status");el.textContent=msg||"";el.className=err?"err":"";}
+function b64encode(str){return btoa(String.fromCharCode(...new TextEncoder().encode(str)));}
+function b64decode(b64){const bin=atob(b64.replace(/\n/g,""));return new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));}
+async function api(method,body){
+  const r=await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/${PATH}`,{
+    method,headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","Content-Type":"application/json"},
+    body:body?JSON.stringify(body):undefined});
+  if(!r.ok)throw new Error("GitHub 返回 "+r.status+(r.status===401?"（令牌无效或过期）":r.status===404?"（仓库或文件不存在，检查令牌授权范围）":""));
+  return r.json();
+}
+async function load(){
+  const d=await api("GET");
+  sha=d.sha;
+  fragments=JSON.parse(b64decode(d.content));
+  if(!Array.isArray(fragments))fragments=[];
+}
+async function persist(msg){
+  const d=await api("PUT",{message:msg||"update fragments",content:b64encode(JSON.stringify(fragments,null,2)),sha});
+  sha=d.content.sha;
+}
+function fmtDate(iso){const d=new Date(iso);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function metaHTML(f){
+  let h=`<span>${fmtDate(f.created_at)}</span>`;
+  if(f.source)h+=`<span>${esc(f.source)}</span>`;
+  if(f.url)h+=`<a href="${esc(f.url)}" target="_blank" rel="noopener">原文 ↗</a>`;
+  return h;
+}
+function showReview(f){
+  if(!f){$("reviewText").textContent="还没有碎片，先存第一条吧。";$("reviewNote").textContent="";$("reviewMeta").innerHTML="";return;}
+  reviewId=f.id;
+  $("reviewText").textContent=f.text;
+  $("reviewNote").textContent=f.note?("—— "+f.note):"";
+  $("reviewMeta").innerHTML=metaHTML(f);
+}
+function shuffle(){
+  if(!fragments.length)return showReview(null);
+  let pool=fragments.filter(f=>f.id!==reviewId);
+  if(!pool.length)pool=fragments;
+  // 偏向很少被回顾的：权重 = 1/(1+review_count)
+  const weights=pool.map(f=>1/(1+(f.review_count||0)));
+  let r=Math.random()*weights.reduce((a,b)=>a+b,0),pick=pool[0];
+  for(let i=0;i<pool.length;i++){r-=weights[i];if(r<=0){pick=pool[i];break;}}
+  pick.review_count=(pick.review_count||0)+1;
+  showReview(pick);
+  persist("review "+pick.id).catch(()=>{});
+}
+function render(){
+  const q=$("searchInput").value.trim().toLowerCase();
+  const items=[...fragments].reverse().filter(f=>!q||(f.text+" "+(f.note||"")+" "+(f.source||"")).toLowerCase().includes(q));
+  $("count").textContent="· "+fragments.length+" 条";
+  $("list").innerHTML=items.length?items.map(f=>`
+    <div class="frag">
+      <div class="frag-text">${esc(f.text)}</div>
+      ${f.note?`<div class="frag-note">—— ${esc(f.note)}</div>`:""}
+      <div class="meta">${metaHTML(f)}</div>
+      <div class="tools">
+        <button class="btn-plain" onclick="editFrag('${f.id}')">编辑</button>
+        <button class="btn-plain" onclick="delFrag('${f.id}')">删除</button>
+      </div>
+    </div>`).join(""):'<div class="empty">没有匹配的碎片</div>';
+}
+window.editFrag=async id=>{
+  const f=fragments.find(x=>x.id===id);if(!f)return;
+  const text=prompt("修改碎片内容：",f.text);if(text===null||!text.trim())return;
+  const note=prompt("为什么打动我（可空）：",f.note||"");if(note===null)return;
+  f.text=text.trim();f.note=note.trim();
+  try{await persist("edit fragment");render();if(reviewId===id)showReview(f);setStatus("已保存。");}
+  catch(e){setStatus(e.message,true);}
+};
+window.delFrag=async id=>{
+  const f=fragments.find(x=>x.id===id);if(!f)return;
+  if(!confirm("删除这条碎片？\n\n"+f.text.slice(0,80)))return;
+  fragments=fragments.filter(x=>x.id!==id);
+  try{await persist("delete fragment");render();if(reviewId===id)shuffle();setStatus("已删除。");}
+  catch(e){setStatus(e.message,true);}
+};
+async function parseLink(url){
+  const m=url.match(/(?:x\.com|twitter\.com)\/(?:#!\/)?(\w+)\/status(?:es)?\/(\d+)/);
+  if(m){
+    for(const base of["https://api.fxtwitter.com/status/","https://api.vxtwitter.com/Twitter/status/"]){
+      try{
+        const r=await fetch(base+m[2]);if(!r.ok)continue;
+        const d=await r.json();const t=d.tweet||d;
+        if(t&&t.text)return{text:t.text,source:(t.author?.name||t.user_name||"")+" @"+(t.author?.screen_name||t.user_screen_name||m[1]),url:"https://x.com/"+m[1]+"/status/"+m[2]};
+      }catch(e){}
+    }
+    return{text:"",source:"@"+m[1],url:"https://x.com/"+m[1]+"/status/"+m[2]};
+  }
+  // 普通网页：尽力而为，失败就只存链接
+  try{
+    const r=await fetch("https://api.allorigins.win/raw?url="+encodeURIComponent(url));
+    if(r.ok){
+      const html=await r.text();
+      const doc=new DOMParser().parseFromString(html,"text/html");
+      const title=doc.querySelector('meta[property="og:title"]')?.content||doc.title||"";
+      const desc=doc.querySelector('meta[property="og:description"]')?.content||doc.querySelector('meta[name="description"]')?.content||"";
+      if(title)return{text:desc?title+"\n"+desc:title,source:new URL(url).hostname,url};
+    }
+  }catch(e){}
+  return{text:"",source:"",url};
+}
+let pendingLink=null;
+$("composer").addEventListener("input",async()=>{
+  const v=$("composer").value.trim();
+  const urlMatch=v.match(/https?:\/\/[^\s]+/);
+  if(urlMatch&&v===urlMatch[0]){
+    setStatus("正在解析链接…");
+    const p=await parseLink(urlMatch[0]);
+    if($("composer").value.trim()!==v)return;
+    pendingLink=p;
+    if(p.text)$("composer").value=p.text;
+    if(p.source&&!$("sourceInput").value)$("sourceInput").value=p.source;
+    setStatus(p.text?"已解析原文，点「存下」即可。":"没能解析正文，将只保存链接本身，可手动补文字。");
+  }else if(!urlMatch){pendingLink=null;setStatus("");}
+  else{pendingLink={text:"",source:"",url:urlMatch[0]};}
+});
+$("saveBtn").onclick=async()=>{
+  let text=$("composer").value.trim();
+  const note=$("noteInput").value.trim(),source=$("sourceInput").value.trim();
+  let url=pendingLink?pendingLink.url:"";
+  if(!text&&url)text=url;
+  if(!text){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
+  if(url&&fragments.some(f=>f.url===url)){setStatus("这条链接已经存过了，不重复存。",true);return;}
+  $("saveBtn").disabled=true;setStatus("保存中…");
+  fragments.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,note,source,url,created_at:new Date().toISOString(),review_count:0});
+  try{
+    await persist("add fragment");
+    $("composer").value="";$("noteInput").value="";$("sourceInput").value="";pendingLink=null;
+    render();setStatus("存好了。");
+  }catch(e){fragments.pop();setStatus(e.message,true);}
+  $("saveBtn").disabled=false;
+};
+$("shuffleBtn").onclick=shuffle;
+$("searchInput").addEventListener("input",render);
+$("exportBtn").onclick=()=>{
+  const md="# 碎片收件箱\n\n"+[...fragments].reverse().map(f=>
+    `## ${fmtDate(f.created_at)}\n\n${f.text}\n`+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([md],{type:"text/markdown"}));
+  a.download="fragments.md";a.click();URL.revokeObjectURL(a.href);
+};
+$("disconnectBtn").onclick=()=>{
+  if(!confirm("清除这台设备上保存的令牌？数据还在你的仓库里，不受影响。"))return;
+  localStorage.removeItem("frag_token");location.reload();
+};
+$("connectBtn").onclick=async()=>{
+  token=$("tokenInput").value.trim();
+  if(!token)return;
+  $("setupStatus").textContent="连接中…";
+  try{
+    await load();
+    localStorage.setItem("frag_token",token);
+    start();
+  }catch(e){$("setupStatus").textContent=e.message;$("setupStatus").style.color="var(--accent)";}
+};
+function start(){
+  $("setup").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  render();shuffle();
+}
+(async()=>{
+  if(!token){$("setup").classList.remove("hidden");return;}
+  try{await load();start();}
+  catch(e){$("setup").classList.remove("hidden");$("setupStatus").textContent=e.message+" 请重新粘贴令牌。";}
+})();
+</script>
+</body>
+</html>
