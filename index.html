@@ -86,6 +86,26 @@ button:disabled{opacity:.45;cursor:default}
 .btn-plain:hover{color:var(--accent);background:var(--accent-soft)}
 #status{font-size:13px;color:var(--muted);margin-top:12px;min-height:18px;letter-spacing:.02em}
 #status.err{color:var(--accent)}
+/* attached images (remote URLs stored on the fragment) */
+.frag-images{display:grid;gap:8px;margin-top:12px}
+.frag-images.n1{grid-template-columns:1fr}
+.frag-images.n2,.frag-images.n3,.frag-images.n4{grid-template-columns:repeat(2,1fr)}
+.frag-images a{display:block;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--paper2);line-height:0}
+.frag-images img{width:100%;height:100%;display:block;object-fit:cover;aspect-ratio:4/3;transition:transform .25s}
+.frag-images a:hover img{transform:scale(1.02)}
+.frag-images.n1 img{height:auto;max-height:460px;object-fit:contain;aspect-ratio:auto}
+#reviewImages .frag-images{margin-top:18px}
+#reviewImages .frag-images.n1 img{max-height:540px}
+/* pre-save image preview */
+#imagePreview{margin-top:12px}
+#imagePreview .preview-label{font-size:12.5px;color:var(--muted);letter-spacing:.06em;margin-bottom:8px}
+.preview-grid{display:flex;gap:8px;flex-wrap:wrap}
+.preview-item{position:relative;width:84px;height:84px;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--paper2)}
+.preview-item img{width:100%;height:100%;object-fit:cover;display:block}
+.preview-item.img-broken img{display:none}
+.preview-item.img-broken::after{content:"加载失败";position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--muted)}
+.preview-remove{position:absolute;top:4px;right:4px;width:22px;height:22px;padding:0;border-radius:50%;background:rgba(43,38,32,.72);color:#fdf3e7;font-size:14px;line-height:1;display:grid;place-items:center;z-index:1}
+.preview-remove:hover{background:var(--accent)}
 /* random review hero */
 #reviewCard{position:relative;overflow:hidden;padding:30px 28px 24px;box-shadow:var(--shadow-hero)}
 #reviewCard::before{
@@ -165,12 +185,14 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
       <input type="text" id="sourceInput" placeholder="出处（可选）">
       <button class="btn-primary" id="saveBtn">存下</button>
     </div>
+    <div id="imagePreview" class="hidden"></div>
     <div id="status"></div>
   </div>
 
   <div class="card" id="reviewCard">
     <div class="review-label">随机回顾</div>
     <div class="review-text" id="reviewText"></div>
+    <div id="reviewImages"></div>
     <div class="review-note" id="reviewNote"></div>
     <div class="meta" id="reviewMeta"></div>
     <div class="row"><button class="btn-ghost" id="shuffleBtn">换一条</button></div>
@@ -192,7 +214,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261213.1556";
+const BUILD_VERSION="20261214.0754";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -297,10 +319,40 @@ function metaHTML(f){
   if(f.url)h+=`<a href="${esc(f.url)}" target="_blank" rel="noopener">原文 ↗</a>`;
   return h;
 }
+// 图片只存远程 URL（images 数组，老碎片没有这个字段时照常显示）；失效的图片直接隐藏
+function cleanImages(list){
+  const out=[];
+  for(const u of list||[]){
+    if(typeof u!=="string")continue;
+    try{const p=new URL(u);if(p.protocol!=="http:"&&p.protocol!=="https:")continue;}catch(e){continue;}
+    if(!out.includes(u))out.push(u);
+    if(out.length>=8)break;
+  }
+  return out;
+}
+window.imgErr=el=>{
+  const a=el.closest("a"),g=el.closest(".frag-images");
+  if(a)a.remove();
+  if(g&&!g.children.length)g.remove();
+};
+function imagesHTML(f){
+  const imgs=cleanImages(f.images);
+  if(!imgs.length)return"";
+  const n=Math.min(imgs.length,4);
+  return `<div class="frag-images n${n}">`+imgs.map(u=>
+    `<a href="${esc(f.url||u)}" target="_blank" rel="noopener" title="打开原文"><img src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="imgErr(this)"></a>`
+  ).join("")+"</div>";
+}
+function sameUrl(a,b){
+  if(!a||!b)return false;
+  const norm=u=>{try{const p=new URL(u);return p.origin+p.pathname.replace(/\/+$/,"")+p.search;}catch(e){return u;}};
+  return norm(a)===norm(b);
+}
 function showReview(f){
-  if(!f){$("reviewText").textContent="还没有碎片，先存第一条吧。";$("reviewNote").textContent="";$("reviewMeta").innerHTML="";return;}
+  if(!f){$("reviewText").textContent="还没有碎片，先存第一条吧。";$("reviewImages").innerHTML="";$("reviewNote").textContent="";$("reviewMeta").innerHTML="";return;}
   reviewId=f.id;
   $("reviewText").textContent=f.text;
+  $("reviewImages").innerHTML=imagesHTML(f);
   $("reviewNote").textContent=f.note?("—— "+f.note):"";
   $("reviewMeta").innerHTML=metaHTML(f);
 }
@@ -329,6 +381,7 @@ function render(){
   $("list").innerHTML=items.length?items.map(f=>`
     <div class="frag">
       <div class="frag-text">${esc(f.text)}</div>
+      ${imagesHTML(f)}
       ${f.note?`<div class="frag-note">—— ${esc(f.note)}</div>`:""}
       <div class="meta">${metaHTML(f)}</div>
       <div class="tools">
@@ -364,68 +417,120 @@ window.delFrag=async id=>{
     render();if(reviewId===id)shuffle();setStatus("已删除。");
   }catch(e){setStatus(e.message,true);}
 };
+async function fetchT(url,ms){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||8000);
+  try{return await fetch(url,{signal:c.signal});}finally{clearTimeout(t);}
+}
+// FxTwitter: tweet.media.photos[].url / media.all[]；VxTwitter: media_extended[] / mediaURLs[]
+function tweetImages(t,d){
+  const urls=[],media=(t&&t.media)||{};
+  for(const p of media.photos||[])urls.push(typeof p==="string"?p:p.url);
+  if(!urls.length)for(const x of media.all||[])if(x.type==="photo"||x.type==="image")urls.push(x.url);
+  if(!urls.length&&Array.isArray(d.media_extended))for(const x of d.media_extended)if(x.type==="image"||x.type==="photo")urls.push(x.url);
+  if(!urls.length&&Array.isArray(d.mediaURLs))for(const u of d.mediaURLs)if(!/\.mp4(\?|$)/i.test(u))urls.push(u);
+  return cleanImages(urls);
+}
 async function parseLink(url){
   const m=url.match(/(?:x\.com|twitter\.com)\/(?:#!\/)?(\w+)\/status(?:es)?\/(\d+)/);
   if(m){
     for(const base of["https://api.fxtwitter.com/status/","https://api.vxtwitter.com/Twitter/status/"]){
       try{
-        const r=await fetch(base+m[2]);if(!r.ok)continue;
+        const r=await fetchT(base+m[2],7000);if(!r.ok)continue;
         const d=await r.json();const t=d.tweet||d;
-        if(t&&t.text)return{text:t.text,source:(t.author?.name||t.user_name||"")+" @"+(t.author?.screen_name||t.user_screen_name||m[1]),url:"https://x.com/"+m[1]+"/status/"+m[2]};
+        const images=tweetImages(t,d);
+        if(t&&(t.text||images.length))return{text:t.text||"",source:(t.author?.name||t.user_name||"")+" @"+(t.author?.screen_name||t.user_screen_name||m[1]),url:"https://x.com/"+m[1]+"/status/"+m[2],images};
       }catch(e){}
     }
-    return{text:"",source:"@"+m[1],url:"https://x.com/"+m[1]+"/status/"+m[2]};
+    return{text:"",source:"@"+m[1],url:"https://x.com/"+m[1]+"/status/"+m[2],images:[]};
   }
   // 普通网页：尽力而为，失败就只存链接
   try{
-    const r=await fetch("https://api.allorigins.win/raw?url="+encodeURIComponent(url));
+    const r=await fetchT("https://api.allorigins.win/raw?url="+encodeURIComponent(url),9000);
     if(r.ok){
       const html=await r.text();
       const doc=new DOMParser().parseFromString(html,"text/html");
       const title=doc.querySelector('meta[property="og:title"]')?.content||doc.title||"";
       const desc=doc.querySelector('meta[property="og:description"]')?.content||doc.querySelector('meta[name="description"]')?.content||"";
-      if(title)return{text:desc?title+"\n"+desc:title,source:new URL(url).hostname,url};
+      const rawImgs=[];
+      for(const sel of['meta[property="og:image"]','meta[property="og:image:url"]','meta[name="twitter:image"]','meta[name="twitter:image:src"]'])
+        for(const el of doc.querySelectorAll(sel))if(el.content)rawImgs.push(el.content);
+      const linkImg=doc.querySelector('link[rel="image_src"]')?.href;
+      if(linkImg)rawImgs.push(linkImg);
+      const images=cleanImages(rawImgs.map(u=>{try{return new URL(u,url).href;}catch(e){return u;}}));
+      if(title||images.length)return{text:title?(desc?title+"\n"+desc:title):"",source:new URL(url).hostname,url,images};
     }
   }catch(e){}
-  return{text:"",source:"",url};
+  return{text:"",source:"",url,images:[]};
 }
-let pendingLink=null;
+let pendingLink=null,pendingImages=[],parseSeq=0,parsing=false;
+function renderImagePreview(){
+  const box=$("imagePreview");
+  if(!pendingImages.length){box.classList.add("hidden");box.innerHTML="";return;}
+  box.classList.remove("hidden");
+  box.innerHTML=`<div class="preview-label">将附带 ${pendingImages.length} 张图片（点 × 可移除）</div><div class="preview-grid">`+
+    pendingImages.map((u,i)=>`<div class="preview-item"><a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="" referrerpolicy="no-referrer" onerror="this.closest('.preview-item').classList.add('img-broken')"></a><button type="button" class="preview-remove" title="移除这张图片" onclick="removePendingImage(${i})">×</button></div>`).join("")+
+    "</div>";
+}
+window.removePendingImage=i=>{pendingImages.splice(i,1);renderImagePreview();};
+function clearPending(){pendingLink=null;pendingImages=[];renderImagePreview();}
 $("composer").addEventListener("input",async()=>{
   const v=$("composer").value.trim();
+  const seq=++parseSeq;
   const urlMatch=v.match(/https?:\/\/[^\s]+/);
   if(urlMatch&&v===urlMatch[0]){
-    setStatus("正在解析链接…");
+    if(pendingLink&&pendingLink.rawUrl===v)return; // 这条链接已解析过（如纯图片推文，正文为空时输入框仍是链接）
+    parsing=true;$("saveBtn").disabled=true;setStatus("正在解析链接…");
     const p=await parseLink(urlMatch[0]);
-    if($("composer").value.trim()!==v)return;
-    pendingLink=p;
+    if(seq!==parseSeq)return; // 解析期间用户已改动输入，以最新一次为准
+    parsing=false;$("saveBtn").disabled=false;
+    pendingLink={...p,rawUrl:v};
+    pendingImages=cleanImages(p.images);renderImagePreview();
     if(p.text)$("composer").value=p.text;
     if(p.source&&!$("sourceInput").value)$("sourceInput").value=p.source;
-    setStatus(p.text?"已解析原文，点「存下」即可。":"没能解析正文，将只保存链接本身，可手动补文字。");
-  }else if(!urlMatch){pendingLink=null;setStatus("");}
-  else{pendingLink={text:"",source:"",url:urlMatch[0]};}
+    setStatus(p.text
+      ?(pendingImages.length?`已解析原文和 ${pendingImages.length} 张图片，点「存下」即可。`:"已解析原文，点「存下」即可。")
+      :(pendingImages.length?"已解析到图片，正文可手动补，点「存下」即可。":"没能解析正文，将只保存链接本身，可手动补文字。"));
+  }else if(!v){
+    parsing=false;$("saveBtn").disabled=false;clearPending();setStatus("");
+  }else if(urlMatch&&!pendingLink){
+    // 文字里嵌着链接：只记链接本身（不解析，避免覆盖手写内容）
+    parsing=false;$("saveBtn").disabled=false;
+    pendingLink={text:"",source:"",url:urlMatch[0],images:[]};pendingImages=[];renderImagePreview();
+  }
+  // 其余情况（编辑已解析的正文，正文里可能含 t.co 等链接）保留 pendingLink 与图片
 });
 let saving=false;
 $("saveBtn").onclick=async()=>{
-  if(saving)return;
+  if(saving||parsing)return;
   let text=$("composer").value.trim();
   const note=$("noteInput").value.trim(),source=$("sourceInput").value.trim();
   let url=pendingLink?pendingLink.url:"";
+  const images=cleanImages(pendingImages);
   if(!text&&url)text=url;
   if(!text){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
-  if(url&&fragments.some(f=>f.url===url)){setStatus("这条链接已经存过了，不重复存。",true);return;}
   saving=true;$("saveBtn").disabled=true;setStatus("保存中…");
-  const entry={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,note,source,url,created_at:new Date().toISOString(),review_count:0};
-  let duplicate=false;
+  const entry={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,note,source,url,
+    ...(images.length?{images}:{}),created_at:new Date().toISOString(),review_count:0};
+  let outcome="added";
   try{
     await persist("add fragment",list=>{
-      if(url&&list.some(f=>f.url===url)){duplicate=true;return null;}
+      outcome="added";
+      if(url){
+        const exist=list.find(f=>sameUrl(f.url,url));
+        if(exist){
+          // 链接已存过：不重复存；若这次解析到了图片而旧条目没有（或更少），把图片补上
+          const merged=cleanImages([...(exist.images||[]),...images]);
+          if(images.length&&merged.length>(exist.images||[]).length){exist.images=merged;outcome="filled";return list;}
+          outcome="duplicate";return null;
+        }
+      }
       if(!list.some(f=>f.id===entry.id))list.push(entry);
       return list;
     });
-    if(duplicate){render();setStatus("这条链接已经存过了，不重复存。",true);}
+    if(outcome==="duplicate"){render();setStatus("这条链接已经存过了，不重复存。",true);}
     else{
-      $("composer").value="";$("noteInput").value="";$("sourceInput").value="";pendingLink=null;
-      render();setStatus("存好了。");
+      $("composer").value="";$("noteInput").value="";$("sourceInput").value="";clearPending();
+      render();setStatus(outcome==="filled"?"这条链接已存过，已把图片补上。":"存好了。");
     }
   }catch(e){setStatus(e.message,true);}
   saving=false;$("saveBtn").disabled=false;
@@ -434,7 +539,7 @@ $("shuffleBtn").onclick=shuffle;
 $("searchInput").addEventListener("input",render);
 $("exportBtn").onclick=()=>{
   const md="# 碎片收件箱\n\n"+[...fragments].reverse().map(f=>
-    `## ${fmtDate(f.created_at)}\n\n${f.text}\n`+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
+    `## ${fmtDate(f.created_at)}\n\n${f.text}\n`+(f.images&&f.images.length?f.images.map(u=>`\n![图片](${u})\n`).join(""):"")+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([md],{type:"text/markdown"}));
   a.download="fragments.md";a.click();URL.revokeObjectURL(a.href);
