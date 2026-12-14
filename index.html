@@ -166,6 +166,37 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
   .card{padding:26px}
   #reviewCard{padding:36px 36px 28px}
 }
+
+/* 统计 */
+.stats-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.stats-head h2{margin-bottom:0}
+.seg{display:flex;background:var(--paper2);border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg button{padding:6px 15px;font-size:13px;border-radius:999px;background:transparent;color:var(--muted);font-weight:600;letter-spacing:.06em}
+.seg button.on{background:linear-gradient(145deg,#c24534,var(--accent-deep));color:#fdf3e7;box-shadow:0 4px 12px -4px rgba(147,48,31,.6)}
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px;margin:16px 0 4px}
+.stat-box{border:1px solid var(--line2);border-radius:14px;padding:12px;background:var(--card)}
+.stat-num{font-family:var(--serif);font-size:23px;font-weight:700;color:var(--accent);line-height:1.15;word-break:break-all}
+.stat-lab{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.5}
+.stats h3{font-size:13px;letter-spacing:.18em;color:var(--accent);margin:22px 0 10px;font-weight:600}
+.bars{display:flex;align-items:flex-end;gap:3px;height:112px;border-bottom:1px solid var(--line);padding-top:16px}
+.bar-col{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
+.bar{width:100%;max-width:26px;background:linear-gradient(180deg,#c96a4a,var(--accent));border-radius:4px 4px 0 0;min-height:2px}
+.bar.zero{background:var(--line);height:2px!important}
+.bar-val{font-size:10.5px;color:var(--muted);margin-bottom:3px}
+.bar-labels{display:flex;gap:3px;margin-top:6px}
+.bar-labels span{flex:1;min-width:0;text-align:center;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.rank-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line2);font-size:13.5px}
+.rank-row:last-child{border-bottom:none}
+.rank-name{flex:0 1 44%;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rank-track{flex:1;height:8px;background:var(--paper2);border-radius:99px;overflow:hidden}
+.rank-fill{height:100%;background:linear-gradient(90deg,var(--accent),#c96a4a);border-radius:99px}
+.rank-num{flex:none;color:var(--muted);font-size:12.5px;min-width:76px;text-align:right}
+.split{display:flex;height:14px;border-radius:99px;overflow:hidden;background:var(--paper2);margin:2px 0 8px}
+.split i{display:block;height:100%}
+.split .a{background:var(--accent)}
+.split .b{background:#c9a86a}
+.split-legend{font-size:12.5px;color:var(--ink2);display:flex;gap:8px 18px;flex-wrap:wrap}
+.stats-note{font-size:12px;color:var(--muted);line-height:1.75;margin-top:16px}
 </style>
 </head>
 <body>
@@ -211,6 +242,17 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
     <div class="row"><button class="btn-ghost" id="shuffleBtn">换一条</button></div>
   </div>
 
+  <div class="card stats" id="statsCard">
+    <div class="stats-head">
+      <h2>统计</h2>
+      <div class="seg" role="group" aria-label="统计范围">
+        <button type="button" data-stats-range="30" class="on">近30天</button>
+        <button type="button" data-stats-range="all">全部</button>
+      </div>
+    </div>
+    <div id="statsBody"></div>
+  </div>
+
   <div class="card">
     <h2>全部碎片 <span id="count"></span></h2>
     <input type="search" id="searchInput" placeholder="搜索关键词…">
@@ -227,7 +269,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261214.2045";
+const BUILD_VERSION="20261214.2048";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -388,6 +430,7 @@ function shuffle(){
   }).catch(()=>{});
 }
 function render(){
+  renderStats();
   const q=$("searchInput").value.trim().toLowerCase();
   const items=[...fragments].reverse().filter(f=>!q||(f.text+" "+(f.note||"")+" "+(f.source||"")).toLowerCase().includes(q));
   $("count").textContent="· "+fragments.length+" 条";
@@ -572,7 +615,7 @@ async function runFragmentJob(job){
   if(!text)throw new Error("内容为空。");
   job.message="存入你的仓库中…";renderQueue();
   const entry={id:p.entryId,text,note,source,url,
-    ...(images.length?{images}:{}),created_at:p.created_at,review_count:0};
+    ...(images.length?{images}:{}),created_at:p.created_at,submittedAt:p.submittedAt||p.created_at,review_count:0};
   let outcome="added";
   await persist("add fragment",list=>{
     outcome="added";
@@ -681,16 +724,153 @@ $("saveBtn").onclick=()=>{
   const needsParse=!!pureUrl&&!(pendingLink&&pendingLink.rawUrl===pureUrl);
   const url=pendingLink?pendingLink.url:(pureUrl||"");
   if(!text&&!url){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
+  const submittedAt=new Date().toISOString();
   const payload={text,note,source,url,images:cleanImages(pendingImages),
     rawUrl:pureUrl||url,needsParse,
     entryId:Date.now().toString(36)+Math.random().toString(36).slice(2,6),
-    created_at:new Date().toISOString()};
+    created_at:submittedAt,submittedAt};
   // 立刻清空输入区，可以马上提交下一条；作废进行中的预览解析，避免它回填已清空的输入框
   parseSeq++;parsing=false;
   $("composer").value="";$("noteInput").value="";$("sourceInput").value="";clearPending();
   enqueueJob(payload);
   $("composer").focus();
 };
+
+/* ---------- 统计（只读派生自已有数据，不写数据、不阻塞保存） ---------- */
+let statsRange="30";
+document.querySelectorAll("[data-stats-range]").forEach(btn=>{
+  btn.onclick=()=>{
+    statsRange=btn.dataset.statsRange;
+    document.querySelectorAll("[data-stats-range]").forEach(b=>b.classList.toggle("on",b===btn));
+    renderStats();
+  };
+});
+function statsDate(item){
+  const t=item.submittedAt||item.created_at||item.createdAt;
+  const d=t?new Date(t):null;
+  return d&&!isNaN(d)?d:null;
+}
+function dayStart(d){const x=new Date(d);x.setHours(0,0,0,0);return x;}
+function addDays(d,n){const x=new Date(d);x.setDate(x.getDate()+n);return x;}
+function weekStart(d){const x=dayStart(d);const dow=(x.getDay()+6)%7;return addDays(x,-dow);} // 周一为一周之始
+/* 把一组日期分桶：近30天按天，全部按周（跨度超过两年时按月，避免柱子挤成一条线） */
+function bucketSeries(dates){
+  const today=dayStart(new Date());
+  let start,stepDays,unit,fmt;
+  if(statsRange==="30"){
+    start=addDays(today,-29);stepDays=1;unit="天";
+    fmt=d=>(d.getMonth()+1)+"/"+d.getDate();
+  }else{
+    const earliest=dates.length?new Date(Math.min(...dates.map(d=>d.getTime()))):today;
+    const spanWeeks=Math.floor((weekStart(today)-weekStart(earliest))/(7*864e5))+1;
+    if(spanWeeks>104){
+      start=new Date(earliest.getFullYear(),earliest.getMonth(),1);stepDays=0;unit="月";
+      fmt=d=>d.getFullYear()+"/"+(d.getMonth()+1);
+    }else{
+      start=weekStart(earliest);stepDays=7;unit="周";
+      fmt=d=>(d.getMonth()+1)+"/"+d.getDate();
+    }
+  }
+  const buckets=[];
+  if(stepDays===0){
+    for(let cur=new Date(start);cur<=today;cur=new Date(cur.getFullYear(),cur.getMonth()+1,1))
+      buckets.push({start:new Date(cur),label:fmt(cur),count:0});
+  }else{
+    for(let cur=new Date(start);cur<=today;cur=addDays(cur,stepDays))
+      buckets.push({start:new Date(cur),label:fmt(cur),count:0});
+  }
+  if(!buckets.length)buckets.push({start:today,label:fmt(today),count:0});
+  for(const d of dates){
+    const t=dayStart(d);
+    let idx;
+    if(stepDays===0)idx=(t.getFullYear()-start.getFullYear())*12+(t.getMonth()-start.getMonth());
+    else idx=Math.floor((t-start)/(stepDays*864e5));
+    if(idx>=0&&idx<buckets.length)buckets[idx].count++;
+  }
+  return{buckets,unit};
+}
+function barsHTML(series){
+  const max=Math.max(1,...series.buckets.map(b=>b.count));
+  const n=series.buckets.length;
+  const labelEvery=n<=14?1:Math.ceil(n/8);
+  const cols=series.buckets.map(b=>
+    `<div class="bar-col" title="${b.label} 起这一${series.unit}：${b.count}"><div class="bar-val">${b.count||""}</div><div class="bar${b.count?"":" zero"}" style="height:${Math.max(2,Math.round(b.count/max*82))}px"></div></div>`).join("");
+  const labels=series.buckets.map((b,i)=>
+    `<span>${(i%labelEvery===0||i===n-1)?esc(b.label):""}</span>`).join("");
+  return `<div class="bars">${cols}</div><div class="bar-labels">${labels}</div>`;
+}
+function rankHTML(rows,suffix){
+  if(!rows.length)return `<div class="empty">暂无数据</div>`;
+  const max=Math.max(1,...rows.map(r=>r.count));
+  return rows.map(r=>
+    `<div class="rank-row"><div class="rank-name" title="${esc(r.name)}">${esc(r.name)}</div><div class="rank-track"><div class="rank-fill" style="width:${Math.round(r.count/max*100)}%"></div></div><div class="rank-num">${r.count} ${suffix}${r.extra?" · "+esc(r.extra):""}</div></div>`).join("");
+}
+function splitHTML(aCount,bCount,aLabel,bLabel){
+  const total=aCount+bCount;
+  const pa=total?Math.round(aCount/total*100):0,pb=total?100-pa:0;
+  return `<div class="split"><i class="a" style="width:${pa}%"></i><i class="b" style="width:${pb}%"></i></div>
+    <div class="split-legend"><span>■ ${aLabel} ${aCount}（${pa}%）</span><span>■ ${bLabel} ${bCount}（${pb}%）</span></div>`;
+}
+function statGridHTML(boxes){
+  return `<div class="stat-grid">`+boxes.map(b=>
+    `<div class="stat-box"><div class="stat-num">${esc(String(b[0]))}</div><div class="stat-lab">${esc(b[1])}</div></div>`).join("")+"</div>";
+}
+function topCounts(items,keyFn,limit){
+  const map=new Map();
+  for(const it of items){
+    const k=keyFn(it);
+    if(!map.has(k))map.set(k,{name:k,count:0,items:[]});
+    const e=map.get(k);e.count++;e.items.push(it);
+  }
+  return[...map.values()].sort((a,b)=>b.count-a.count).slice(0,limit||8);
+}
+
+function sourceKey(f){
+  const s=(f.source||"").trim();
+  if(s)return s;
+  if(f.url){try{return new URL(f.url).hostname;}catch(e){}}
+  return "（手写 / 未标注）";
+}
+function renderStats(){
+  const body=$("statsBody");if(!body)return;
+  if(!fragments.length){body.innerHTML='<div class="empty">存下第一条碎片后，这里会出现统计。</div>';return;}
+  const dated=fragments.map(statsDate).filter(Boolean);
+  const noDate=fragments.length-dated.length;
+  const since30=addDays(dayStart(new Date()),-29);
+  const recent30=dated.filter(d=>d>=since30).length;
+  const totalReviews=fragments.reduce((a,f)=>a+(f.review_count||0),0);
+  const avgReviews=(totalReviews/fragments.length).toFixed(1);
+  const reviewed=fragments.filter(f=>(f.review_count||0)>0).length;
+  const withLink=fragments.filter(f=>f.url).length;
+  const withImages=fragments.filter(f=>cleanImages(f.images).length).length;
+  const attachedImages=fragments.reduce((a,f)=>a+cleanImages(f.images).length,0);
+  const sources=topCounts(fragments,sourceKey,8).map(s=>({
+    name:s.name,count:s.count,
+    extra:Math.round(s.count/fragments.length*100)+"%"}));
+  const topSource=sources.length?sources[0].name:"—";
+  const mostReviewed=[...fragments].filter(f=>(f.review_count||0)>0)
+    .sort((a,b)=>(b.review_count||0)-(a.review_count||0)).slice(0,5)
+    .map(f=>({name:(f.text||"").replace(/\s+/g," ").slice(0,60),count:f.review_count||0,
+      extra:statsDate(f)?fmtDate(f.submittedAt||f.created_at):""}));
+  const series=bucketSeries(dated);
+  body.innerHTML=
+    statGridHTML([
+      [fragments.length,"碎片总数"],
+      [recent30,"近30天新增"],
+      [totalReviews,"累计回顾次数"],
+      [avgReviews+" 次","平均每条回顾"],
+      [Math.round(withLink/fragments.length*100)+"%","带链接（"+withLink+"/"+fragments.length+"）"],
+      [topSource,"最多的来源 / 作者"],
+    ])+
+    `<h3>提交条数 · ${statsRange==="30"?"近30天按天":"全部按"+series.unit}</h3>`+barsHTML(series)+
+    `<h3>最多的来源 / 作者 / 域名</h3>`+rankHTML(sources,"条")+
+    `<h3>回顾情况</h3><div class="split-legend"><span>累计回顾 ${totalReviews} 次，平均每条 ${avgReviews} 次；已被回顾过的 ${reviewed}/${fragments.length} 条（${Math.round(reviewed/fragments.length*100)}%）</span></div>`+
+    (mostReviewed.length?`<h3>回顾最多的碎片</h3>`+rankHTML(mostReviewed,"次"):"")+
+    `<h3>链接 vs 纯文字</h3>`+splitHTML(withLink,fragments.length-withLink,"带链接","纯文字")+
+    `<h3>配图覆盖</h3>`+splitHTML(withImages,fragments.length-withImages,"有配图","无配图")+
+    `<div class="stats-note">共附带 ${attachedImages} 张图片。时间按存入时间统计（每条碎片从一开始就记录了存入时间）。${noDate?"另有 "+noDate+" 条没有时间记录，未计入时间图表。":""}</div>`;
+}
+
 $("shuffleBtn").onclick=shuffle;
 $("searchInput").addEventListener("input",render);
 $("exportBtn").onclick=()=>{
