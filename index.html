@@ -87,6 +87,17 @@ button:disabled{opacity:.45;cursor:default}
 .btn-plain:hover{color:var(--accent);background:var(--accent-soft)}
 #status{font-size:13px;color:var(--muted);margin-top:12px;min-height:18px;letter-spacing:.02em}
 #status.err{color:var(--accent)}
+/* 后台保存队列（标配：提交即入队，不等完成就能提交下一条） */
+#queuePanel{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px}
+.queue-title{font-size:12px;color:var(--accent);letter-spacing:.32em;font-weight:600;margin-bottom:10px}
+.qjob{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line2);border-radius:12px;margin-bottom:8px;background:var(--card)}
+.qjob .qmain{flex:1;min-width:0}
+.qjob .qlabel{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qjob .qstatus{font-size:12.5px;color:var(--muted);margin-top:3px;line-height:1.5;word-break:break-word}
+.qjob.failed .qstatus{color:var(--accent)}
+.qbar{height:5px;border-radius:99px;background:var(--paper2);margin-top:8px;overflow:hidden}
+.qbar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),#c96a4a);transition:width .35s ease}
+.qjob .qbtns{flex:none;display:flex;gap:2px}
 /* attached images (remote URLs stored on the fragment) */
 .frag-images{display:grid;gap:8px;margin-top:12px}
 .frag-images.n1{grid-template-columns:1fr}
@@ -188,6 +199,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
     </div>
     <div id="imagePreview" class="hidden"></div>
     <div id="status"></div>
+    <div id="queuePanel" class="hidden"><div class="queue-title">后台保存队列</div><div id="queueList"></div></div>
   </div>
 
   <div class="card" id="reviewCard">
@@ -215,7 +227,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261214.1005";
+const BUILD_VERSION="20261214.2045";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -480,10 +492,10 @@ $("composer").addEventListener("input",async()=>{
   const urlMatch=v.match(/https?:\/\/[^\s]+/);
   if(urlMatch&&v===urlMatch[0]){
     if(pendingLink&&pendingLink.rawUrl===v)return; // 这条链接已解析过（如纯图片推文，正文为空时输入框仍是链接）
-    parsing=true;$("saveBtn").disabled=true;setStatus("正在解析链接…");
+    parsing=true;setStatus("正在解析链接…（也可以直接点「存下」，解析会在后台队列里完成）");
     const p=await parseLink(urlMatch[0]);
     if(seq!==parseSeq)return; // 解析期间用户已改动输入，以最新一次为准
-    parsing=false;$("saveBtn").disabled=false;
+    parsing=false;
     pendingLink={...p,rawUrl:v};
     pendingImages=cleanImages(p.images);renderImagePreview();
     if(p.text)$("composer").value=p.text;
@@ -492,49 +504,192 @@ $("composer").addEventListener("input",async()=>{
       ?(pendingImages.length?`已解析原文和 ${pendingImages.length} 张图片，点「存下」即可。`:"已解析原文，点「存下」即可。")
       :(pendingImages.length?"已解析到图片，正文可手动补，点「存下」即可。":"没能解析正文，将只保存链接本身，可手动补文字。"));
   }else if(!v){
-    parsing=false;$("saveBtn").disabled=false;clearPending();setStatus("");
+    parsing=false;clearPending();setStatus("");
   }else if(urlMatch&&!pendingLink){
     // 文字里嵌着链接：只记链接本身（不解析，避免覆盖手写内容）
-    parsing=false;$("saveBtn").disabled=false;
+    parsing=false;
     pendingLink={text:"",source:"",url:urlMatch[0],images:[]};pendingImages=[];renderImagePreview();
   }
   // 其余情况（编辑已解析的正文，正文里可能含 t.co 等链接）保留 pendingLink 与图片
 });
-let saving=false;
-$("saveBtn").onclick=async()=>{
-  if(saving||parsing)return;
-  let text=$("composer").value.trim();
-  const note=$("noteInput").value.trim(),source=$("sourceInput").value.trim();
-  let url=pendingLink?pendingLink.url:"";
-  const images=cleanImages(pendingImages);
-  if(!text&&url)text=url;
-  if(!text){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
-  saving=true;$("saveBtn").disabled=true;setStatus("保存中…");
-  const entry={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,note,source,url,
-    ...(images.length?{images}:{}),created_at:new Date().toISOString(),review_count:0};
-  let outcome="added";
+/* ---------- 保存：后台任务队列（标配） ----------
+   提交即入队、输入区立刻清空，可以马上写/粘贴下一条，不用等上一条解析保存完；
+   队列逐个处理（链接解析→图片补全→存仓库），写入仍走 persist 的串行队列防 409。
+   待处理任务存 IndexedDB，刷新/关页面后回来会继续；链接去重在写入时做，重复执行安全。 */
+const jobs=[];let jobSeq=0,queueRunning=false;
+function jobLabel(job){
+  const p=job.payload;
+  return (p.text&&p.text!==p.rawUrl?p.text:(p.source||p.url||p.rawUrl||"碎片")).replace(/\s+/g," ").slice(0,60);
+}
+function enqueueJob(payload){
+  const job={id:"job"+Date.now().toString(36)+(jobSeq++),payload,status:"queued",
+    done:0,total:payload.needsParse?2:1,message:"排队中",summary:"",error:"",
+    cancelRequested:false,created:Date.now()};
+  jobs.push(job);
+  idbPut(job).catch(()=>{});
+  renderQueue();
+  setStatus("已加入后台队列，可以继续写下一条。");
+  processQueue();
+  return job;
+}
+async function processQueue(){
+  if(queueRunning)return;
+  queueRunning=true;
   try{
-    await persist("add fragment",list=>{
-      outcome="added";
-      if(url){
-        const exist=list.find(f=>sameUrl(f.url,url));
-        if(exist){
-          // 链接已存过：不重复存；若这次解析到了图片而旧条目没有（或更少），把图片补上
-          const merged=cleanImages([...(exist.images||[]),...images]);
-          if(images.length&&merged.length>(exist.images||[]).length){exist.images=merged;outcome="filled";return list;}
-          outcome="duplicate";return null;
-        }
+    for(;;){
+      const job=jobs.find(j=>j.status==="queued");
+      if(!job)break;
+      job.status="processing";job.message="处理中…";renderQueue();
+      try{
+        await runFragmentJob(job);
+        if(job.cancelRequested){job.status="cancelled";job.message="已停止"+(job.summary?" · "+job.summary:"");}
+        else{job.status="done";job.done=job.total;job.message=job.summary||"存好了。";}
+        idbDelete(job.id).catch(()=>{});
+        setTimeout(()=>{const i=jobs.indexOf(job);if(i>=0&&job.status==="done"){jobs.splice(i,1);renderQueue();}},25000);
+      }catch(e){
+        job.status="failed";job.error=e.message||String(e);
+        job.message="失败："+job.error;
+        idbPut(job).catch(()=>{});
       }
-      if(!list.some(f=>f.id===entry.id))list.push(entry);
-      return list;
-    });
-    if(outcome==="duplicate"){render();setStatus("这条链接已经存过了，不重复存。",true);}
-    else{
-      $("composer").value="";$("noteInput").value="";$("sourceInput").value="";clearPending();
-      render();setStatus(outcome==="filled"?"这条链接已存过，已把图片补上。":"存好了。");
+      renderQueue();
     }
-  }catch(e){setStatus(e.message,true);}
-  saving=false;$("saveBtn").disabled=false;
+  }finally{queueRunning=false;renderQueue();}
+}
+async function runFragmentJob(job){
+  const p=job.payload;
+  let text=p.text,note=p.note,source=p.source,url=p.url,images=cleanImages(p.images);
+  if(p.needsParse&&p.rawUrl){
+    job.message="正在解析链接…";renderQueue();
+    const parsed=await parseLink(p.rawUrl);
+    if(job.cancelRequested)return;
+    url=parsed.url||p.rawUrl;
+    if(!text||text===p.rawUrl)text=parsed.text||url;
+    if(!source)source=parsed.source||"";
+    images=cleanImages([...images,...(parsed.images||[])]);
+    job.done=1;renderQueue();
+  }
+  if(!text&&url)text=url;
+  if(!text)throw new Error("内容为空。");
+  job.message="存入你的仓库中…";renderQueue();
+  const entry={id:p.entryId,text,note,source,url,
+    ...(images.length?{images}:{}),created_at:p.created_at,review_count:0};
+  let outcome="added";
+  await persist("add fragment",list=>{
+    outcome="added";
+    if(url){
+      const exist=list.find(f=>sameUrl(f.url,url));
+      if(exist){
+        const merged=cleanImages([...(exist.images||[]),...images]);
+        if(images.length&&merged.length>(exist.images||[]).length){exist.images=merged;outcome="filled";return list;}
+        outcome="duplicate";return null;
+      }
+    }
+    if(!list.some(f=>f.id===entry.id))list.push(entry);
+    return list;
+  });
+  job.summary=outcome==="duplicate"?"这条链接已经存过了，不重复存。"
+    :outcome==="filled"?"这条链接已存过，已把图片补上。":"存好了。";
+  render();
+}
+function renderQueue(){
+  const panel=$("queuePanel"),list=$("queueList");
+  if(!jobs.length){panel.classList.add("hidden");list.innerHTML="";return;}
+  panel.classList.remove("hidden");
+  const icon={queued:"排队中",processing:"处理中",done:"已完成",failed:"失败",cancelled:"已停止"};
+  list.innerHTML=jobs.map(job=>{
+    const pct=job.total?Math.round(job.done/job.total*100):(job.status==="done"?100:0);
+    let btns="";
+    if(job.status==="queued")btns=`<button class="btn-plain" data-qact="cancel" data-qid="${job.id}">取消</button>`;
+    else if(job.status==="processing")btns=`<button class="btn-plain" data-qact="cancel" data-qid="${job.id}">停止</button>`;
+    else if(job.status==="failed")btns=`<button class="btn-plain" data-qact="retry" data-qid="${job.id}">重试</button><button class="btn-plain" data-qact="dismiss" data-qid="${job.id}">移除</button>`;
+    else btns=`<button class="btn-plain" data-qact="dismiss" data-qid="${job.id}">移除</button>`;
+    return `<div class="qjob ${job.status}"><div class="qmain">
+      <div class="qlabel">${esc(jobLabel(job))}</div>
+      <div class="qstatus">${icon[job.status]} · ${esc(job.message)}</div>
+      <div class="qbar"><i style="width:${pct}%"></i></div></div>
+      <div class="qbtns">${btns}</div></div>`;
+  }).join("");
+}
+$("queueList").addEventListener("click",e=>{
+  const btn=e.target.closest("[data-qact]");if(!btn)return;
+  const job=jobs.find(j=>j.id===btn.dataset.qid);if(!job)return;
+  const act=btn.dataset.qact;
+  if(act==="cancel"){
+    if(job.status==="queued"){jobs.splice(jobs.indexOf(job),1);idbDelete(job.id).catch(()=>{});}
+    else if(job.status==="processing"){job.cancelRequested=true;job.message="正在停止…";}
+  }else if(act==="retry"){
+    job.status="queued";job.done=0;job.error="";job.summary="";job.cancelRequested=false;job.message="排队中";
+    idbPut(job).catch(()=>{});processQueue();
+  }else if(act==="dismiss"){
+    jobs.splice(jobs.indexOf(job),1);idbDelete(job.id).catch(()=>{});
+  }
+  renderQueue();
+});
+window.addEventListener("beforeunload",e=>{
+  if(jobs.some(j=>j.status==="queued"||j.status==="processing")){
+    e.preventDefault();e.returnValue="还有碎片在后台保存队列里，关掉页面后回来会自动继续。";
+  }
+});
+/* IndexedDB 持久化待处理任务 */
+function idbOpen(){
+  return new Promise((res,rej)=>{
+    if(!window.indexedDB)return rej(new Error("no indexedDB"));
+    const req=indexedDB.open("fragment-inbox-queue",1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("jobs",{keyPath:"id"});
+    req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error);
+  });
+}
+async function idbPut(job){
+  const db=await idbOpen();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction("jobs","readwrite");
+    tx.objectStore("jobs").put({id:job.id,payload:job.payload,created:job.created});
+    tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);
+  });
+}
+async function idbDelete(id){
+  const db=await idbOpen();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction("jobs","readwrite");
+    tx.objectStore("jobs").delete(id);
+    tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);
+  });
+}
+async function restoreQueue(){
+  try{
+    const db=await idbOpen();
+    const rows=await new Promise((res,rej)=>{
+      const req=db.transaction("jobs").objectStore("jobs").getAll();
+      req.onsuccess=()=>res(req.result||[]);req.onerror=()=>rej(req.error);
+    });
+    rows.sort((a,b)=>(a.created||0)-(b.created||0));
+    for(const row of rows){
+      jobs.push({id:row.id,payload:row.payload,status:"queued",done:0,
+        total:row.payload.needsParse?2:1,
+        message:"排队中（上次未处理完，自动继续）",summary:"",error:"",
+        cancelRequested:false,created:row.created});
+    }
+    if(rows.length){renderQueue();processQueue();}
+  }catch(e){/* IndexedDB 不可用：队列只在本次页面会话内 */}
+}
+$("saveBtn").onclick=()=>{
+  const text=$("composer").value.trim();
+  const note=$("noteInput").value.trim(),source=$("sourceInput").value.trim();
+  const urlMatch=text.match(/https?:\/\/[^\s]+/);
+  const pureUrl=urlMatch&&text===urlMatch[0]?urlMatch[0]:"";
+  // 纯链接且还没解析完（或解析结果未就绪）：解析放进后台任务，不阻塞提交
+  const needsParse=!!pureUrl&&!(pendingLink&&pendingLink.rawUrl===pureUrl);
+  const url=pendingLink?pendingLink.url:(pureUrl||"");
+  if(!text&&!url){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
+  const payload={text,note,source,url,images:cleanImages(pendingImages),
+    rawUrl:pureUrl||url,needsParse,
+    entryId:Date.now().toString(36)+Math.random().toString(36).slice(2,6),
+    created_at:new Date().toISOString()};
+  // 立刻清空输入区，可以马上提交下一条；作废进行中的预览解析，避免它回填已清空的输入框
+  parseSeq++;parsing=false;
+  $("composer").value="";$("noteInput").value="";$("sourceInput").value="";clearPending();
+  enqueueJob(payload);
+  $("composer").focus();
 };
 $("shuffleBtn").onclick=shuffle;
 $("searchInput").addEventListener("input",render);
@@ -562,7 +717,7 @@ $("connectBtn").onclick=async()=>{
 function start(){
   $("setup").classList.add("hidden");
   $("app").classList.remove("hidden");
-  render();shuffle();
+  render();shuffle();restoreQueue();
 }
 (async()=>{
   if(!token){$("setup").classList.remove("hidden");return;}
