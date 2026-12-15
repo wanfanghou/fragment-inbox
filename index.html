@@ -197,6 +197,8 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 .split .b{background:#c9a86a}
 .split-legend{font-size:12.5px;color:var(--ink2);display:flex;gap:8px 18px;flex-wrap:wrap}
 .stats-note{font-size:12px;color:var(--muted);line-height:1.75;margin-top:16px}
+.trans-btn{font-size:12.5px;padding:2px 8px;border:1px solid var(--line);border-radius:99px}
+.trans-lang{font-size:12.5px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -258,6 +260,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
     <input type="search" id="searchInput" placeholder="搜索关键词…">
     <div id="list"></div>
     <div class="row">
+      <button class="btn-ghost hidden" id="translateAllBtn">全部翻译</button>
       <button class="btn-ghost" id="exportBtn">导出 Markdown</button>
       <button class="btn-plain" id="disconnectBtn">断开连接（清除本机令牌）</button>
     </div>
@@ -269,7 +272,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261214.2110";
+const BUILD_VERSION="20261215.2100";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -368,10 +371,144 @@ async function writeWithRetry(msg,mutator){
   throw new Error("保存冲突：数据刚被其他设备更新，已自动重试仍未成功，请刷新页面后再试一次。");
 }
 function fmtDate(iso){const d=new Date(iso);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+/* ---------- 外文自动翻译中文 ----------
+   保存时检测语言，非中文自动机翻成简体中文存 translation，原文保留；
+   展示默认译文，可切换查看原文。翻译多路线兜底，失败不阻塞保存。 */
+const LANG_NAMES={en:"英语",pt:"葡萄牙语",es:"西班牙语",fr:"法语",de:"德语",ja:"日语",ko:"韩语",ru:"俄语",it:"意大利语",nl:"荷兰语",ar:"阿拉伯语",hi:"印地语",th:"泰语",vi:"越南语",id:"印尼语",tr:"土耳其语",pl:"波兰语",uk:"乌克兰语",sv:"瑞典语",da:"丹麦语",no:"挪威语",fi:"芬兰语",cs:"捷克语",el:"希腊语",he:"希伯来语",fa:"波斯语",ur:"乌尔都语",bn:"孟加拉语",ta:"泰米尔语",ms:"马来语",fil:"菲律宾语",la:"拉丁语"};
+function langName(code){return LANG_NAMES[(code||"").split("-")[0]]||"外文";}
+function needsTranslation(text){
+  if(!text)return false;
+  const t=text.replace(/https?:\/\/\S+/g,"");
+  if(/[\u3040-\u30ff\uac00-\ud7af]/.test(t))return true; // 日文假名/韩文
+  const cjk=(t.match(/[\u4e00-\u9fff]/g)||[]).length;
+  const letters=(t.match(/\p{L}/gu)||[]).length;
+  if(letters<4)return false;
+  return cjk/letters<0.3;
+}
+function chunkText(text,max){
+  const parts=[];let cur="";
+  for(const para of text.split(/\n+/)){
+    let rest=para;
+    while(rest.length>max){parts.push(rest.slice(0,max));rest=rest.slice(max);}
+    if(cur&&cur.length+rest.length+1>max){parts.push(cur);cur=rest;}
+    else cur=cur?cur+"\n"+rest:rest;
+  }
+  if(cur)parts.push(cur);
+  return parts.filter(x=>x.trim());
+}
+async function translateChunk(chunk){
+  // 路线1：Google translate gtx（浏览器端通常可用，返回原语言）
+  try{
+    const u="https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q="+encodeURIComponent(chunk);
+    const r=await fetchT(u,9000);
+    if(r.ok){const d=await r.json();
+      const out=(d[0]||[]).map(seg=>seg&&seg[0]||"").join("");
+      if(out.trim())return{text:out,lang:d[2]||""};}
+  }catch(e){}
+  // 路线2：MyMemory（免费额度按 IP 计）
+  try{
+    const u="https://api.mymemory.translated.net/get?q="+encodeURIComponent(chunk)+"&langpair=Autodetect|zh-CN";
+    const r=await fetchT(u,9000);
+    if(r.ok){const d=await r.json();
+      const out=d&&d.responseData&&d.responseData.translatedText||"";
+      if(out.trim()&&!/MYMEMORY WARNING/i.test(out))return{text:out,lang:""};}
+  }catch(e){}
+  // 路线3：Lingva 公共实例（Google 翻译代理）
+  if(chunk.length<=600){
+    for(const base of["https://lingva.ml","https://translate.plausibility.cloud","https://lingva.lunar.icu"]){
+      try{
+        const r=await fetchT(base+"/api/v1/auto/zh/"+encodeURIComponent(chunk),8000);
+        if(r.ok){const d=await r.json();
+          if(d&&d.translation&&d.translation.trim())return{text:d.translation,lang:""};}
+      }catch(e){}
+    }
+  }
+  return null;
+}
+async function translateText(text){
+  const chunks=chunkText(text,900);
+  if(!chunks.length)return null;
+  const outs=[];let lang="";
+  for(const c of chunks){
+    const r=await translateChunk(c);
+    if(!r)return null;
+    outs.push(r.text);if(r.lang)lang=r.lang;
+  }
+  const joined=outs.join("\n").trim();
+  if(!joined||joined===text.trim())return null;
+  return{text:joined,lang};
+}
+const origShown=new Set();
+function displayText(f){return f.translation&&!origShown.has(f.id)?f.translation:f.text;}
+window.toggleTrans=id=>{
+  if(origShown.has(id))origShown.delete(id);else origShown.add(id);
+  render();
+  if(reviewId===id){const cur=fragments.find(x=>x.id===id);if(cur)showReview(cur);}
+};
+function transHTML(f){
+  if(f.translation){
+    const showingOrig=origShown.has(f.id);
+    return `<span class="trans-lang">翻译自${langName(f.translation_lang)}</span><button class="btn-plain trans-btn" onclick="toggleTrans('${f.id}')">${showingOrig?"查看译文":"查看原文"}</button>`;
+  }
+  if(needsTranslation(f.text))
+    return `<span class="trans-lang">待翻译</span><button class="btn-plain trans-btn" onclick="translateOne('${f.id}')">翻译</button>`;
+  return "";
+}
+window.translateOne=async id=>{
+  const f=fragments.find(x=>x.id===id);if(!f)return;
+  setStatus("正在翻译…");
+  const tr=await translateText(f.text);
+  if(!tr){setStatus("翻译失败（接口限流或网络问题），稍后再试。",true);return;}
+  try{
+    await persist("translate fragment",list=>{
+      const t=list.find(x=>x.id===id);if(!t)return null;
+      t.translation=tr.text;t.translation_lang=tr.lang||t.translation_lang||"";
+      return list;
+    });
+    render();
+    if(reviewId===id){const cur=fragments.find(x=>x.id===id);if(cur)showReview(cur);}
+    setStatus("已翻译。");
+  }catch(e){setStatus(e.message,true);}
+};
+let translating=false;const autoTransTried=new Set();
+function pendingTrans(){return fragments.filter(f=>!f.translation&&needsTranslation(f.text));}
+function updateTranslateBtn(){
+  const btn=$("translateAllBtn");if(!btn)return;
+  const n=pendingTrans().length;
+  btn.classList.toggle("hidden",!n);
+  btn.textContent=translating?`翻译中…（还剩 ${n} 条）`:`全部翻译（${n} 条待译）`;
+}
+async function translateBackfill(manual){
+  if(translating)return;
+  const todo=pendingTrans().filter(f=>manual||!autoTransTried.has(f.id));
+  if(!todo.length){updateTranslateBtn();return;}
+  translating=true;updateTranslateBtn();
+  let ok=0;
+  for(const f of todo){
+    autoTransTried.add(f.id);
+    const tr=await translateText(f.text);
+    if(tr){
+      try{
+        await persist("translate fragment",list=>{
+          const t=list.find(x=>x.id===f.id);if(!t||t.translation)return null;
+          t.translation=tr.text;t.translation_lang=tr.lang||"";
+          return list;
+        });
+        ok++;render();
+        if(reviewId===f.id){const cur=fragments.find(x=>x.id===f.id);if(cur)showReview(cur);}
+      }catch(e){}
+    }
+    updateTranslateBtn();
+    await new Promise(r=>setTimeout(r,900)); // 限速，避免把免费接口打到限流
+  }
+  translating=false;updateTranslateBtn();
+  if(manual)setStatus(ok?`已翻译 ${ok} 条。`:"翻译失败（接口限流或网络问题），稍后再试。",!ok);
+}
 function metaHTML(f){
   let h=`<span>${fmtDate(f.created_at)}</span>`;
   if(f.source)h+=`<span>${esc(f.source)}</span>`;
   if(f.url)h+=`<a href="${esc(f.url)}" target="_blank" rel="noopener">原文 ↗</a>`;
+  h+=transHTML(f);
   return h;
 }
 // 图片只存远程 URL（images 数组，老碎片没有这个字段时照常显示）；失效的图片直接隐藏
@@ -406,7 +543,7 @@ function sameUrl(a,b){
 function showReview(f){
   if(!f){$("reviewText").textContent="还没有碎片，先存第一条吧。";$("reviewImages").innerHTML="";$("reviewNote").textContent="";$("reviewMeta").innerHTML="";return;}
   reviewId=f.id;
-  $("reviewText").textContent=f.text;
+  $("reviewText").textContent=displayText(f);
   $("reviewImages").innerHTML=imagesHTML(f);
   $("reviewNote").textContent=f.note?("—— "+f.note):"";
   $("reviewMeta").innerHTML=metaHTML(f);
@@ -430,13 +567,13 @@ function shuffle(){
   }).catch(()=>{});
 }
 function render(){
-  renderStats();
+  renderStats();updateTranslateBtn();
   const q=$("searchInput").value.trim().toLowerCase();
-  const items=[...fragments].reverse().filter(f=>!q||(f.text+" "+(f.note||"")+" "+(f.source||"")).toLowerCase().includes(q));
+  const items=[...fragments].reverse().filter(f=>!q||(f.text+" "+(f.translation||"")+" "+(f.note||"")+" "+(f.source||"")).toLowerCase().includes(q));
   $("count").textContent="· "+fragments.length+" 条";
   $("list").innerHTML=items.length?items.map(f=>`
     <div class="frag">
-      <div class="frag-text">${esc(f.text)}</div>
+      <div class="frag-text">${esc(displayText(f))}</div>
       ${imagesHTML(f)}
       ${f.note?`<div class="frag-note">—— ${esc(f.note)}</div>`:""}
       <div class="meta">${metaHTML(f)}</div>
@@ -455,11 +592,12 @@ window.editFrag=async id=>{
       const t=list.find(x=>x.id===id);
       if(!t)return null;
       t.text=text.trim();t.note=note.trim();
+      delete t.translation;delete t.translation_lang;autoTransTried.delete(id);
       return list;
     });
     render();
     if(reviewId===id){const cur=fragments.find(x=>x.id===id);if(cur)showReview(cur);}
-    setStatus("已保存。");
+    setStatus("已保存。");translateBackfill(false);
   }catch(e){setStatus(e.message,true);}
 };
 window.delFrag=async id=>{
@@ -613,9 +751,18 @@ async function runFragmentJob(job){
   }
   if(!text&&url)text=url;
   if(!text)throw new Error("内容为空。");
+  let translation="",translationLang="";
+  if(needsTranslation(text)){
+    job.message="翻译成中文…";renderQueue();
+    const tr=await translateText(text);
+    if(tr){translation=tr.text;translationLang=tr.lang||"";}
+    // 翻译失败不阻塞保存：先存原文，打开页面时后台补翻译
+  }
   job.message="存入你的仓库中…";renderQueue();
   const entry={id:p.entryId,text,note,source,url,
-    ...(images.length?{images}:{}),created_at:p.created_at,submittedAt:p.submittedAt||p.created_at,review_count:0};
+    ...(images.length?{images}:{}),
+    ...(translation?{translation,translation_lang:translationLang}:{}),
+    created_at:p.created_at,submittedAt:p.submittedAt||p.created_at,review_count:0};
   let outcome="added";
   await persist("add fragment",list=>{
     outcome="added";
@@ -623,7 +770,10 @@ async function runFragmentJob(job){
       const exist=list.find(f=>sameUrl(f.url,url));
       if(exist){
         const merged=cleanImages([...(exist.images||[]),...images]);
-        if(images.length&&merged.length>(exist.images||[]).length){exist.images=merged;outcome="filled";return list;}
+        let changed=false;
+        if(images.length&&merged.length>(exist.images||[]).length){exist.images=merged;changed=true;}
+        if(translation&&!exist.translation){exist.translation=translation;exist.translation_lang=translationLang;changed=true;}
+        if(changed){outcome="filled";return list;}
         outcome="duplicate";return null;
       }
     }
@@ -631,7 +781,7 @@ async function runFragmentJob(job){
     return list;
   });
   job.summary=outcome==="duplicate"?"这条链接已经存过了，不重复存。"
-    :outcome==="filled"?"这条链接已存过，已把图片补上。":"存好了。";
+    :outcome==="filled"?"这条链接已存过，已把缺的内容补上。":(translation?"存好了，已翻译成中文。":"存好了。");
   render();
 }
 function renderQueue(){
@@ -850,7 +1000,7 @@ function renderStats(){
   const topSource=sources.length?sources[0].name:"—";
   const mostReviewed=[...fragments].filter(f=>(f.review_count||0)>0)
     .sort((a,b)=>(b.review_count||0)-(a.review_count||0)).slice(0,5)
-    .map(f=>({name:(f.text||"").replace(/\s+/g," ").slice(0,60),count:f.review_count||0,
+    .map(f=>({name:((f.translation||f.text)||"").replace(/\s+/g," ").slice(0,60),count:f.review_count||0,
       extra:statsDate(f)?fmtDate(f.submittedAt||f.created_at):""}));
   const series=bucketSeries(dated);
   body.innerHTML=
@@ -872,10 +1022,11 @@ function renderStats(){
 }
 
 $("shuffleBtn").onclick=shuffle;
+$("translateAllBtn").onclick=()=>translateBackfill(true);
 $("searchInput").addEventListener("input",render);
 $("exportBtn").onclick=()=>{
   const md="# 碎片收件箱\n\n"+[...fragments].reverse().map(f=>
-    `## ${fmtDate(f.created_at)}\n\n${f.text}\n`+(f.images&&f.images.length?f.images.map(u=>`\n![图片](${u})\n`).join(""):"")+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
+    `## ${fmtDate(f.created_at)}\n\n${f.translation?f.translation+"\n\n原文（"+langName(f.translation_lang)+"）：\n"+f.text:f.text}\n`+(f.images&&f.images.length?f.images.map(u=>`\n![图片](${u})\n`).join(""):"")+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([md],{type:"text/markdown"}));
   a.download="fragments.md";a.click();URL.revokeObjectURL(a.href);
@@ -898,6 +1049,7 @@ function start(){
   $("setup").classList.add("hidden");
   $("app").classList.remove("hidden");
   render();shuffle();restoreQueue();
+  setTimeout(()=>translateBackfill(false),2000); // 已存的外文碎片后台逐个补翻译
 }
 (async()=>{
   if(!token){$("setup").classList.remove("hidden");return;}
