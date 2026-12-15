@@ -199,6 +199,8 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 .stats-note{font-size:12px;color:var(--muted);line-height:1.75;margin-top:16px}
 .trans-btn{font-size:12.5px;padding:2px 8px;border:1px solid var(--line);border-radius:99px}
 .trans-lang{font-size:12.5px;color:var(--muted)}
+.fold-btn{margin-top:8px;font-size:13px;padding:5px 14px;border:1px solid var(--line);border-radius:99px;color:var(--accent);background:var(--accent-soft);font-weight:600}
+.fold-btn:hover{background:var(--accent-glow)}
 </style>
 </head>
 <body>
@@ -222,7 +224,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 
 <div id="app" class="hidden">
   <div class="card">
-    <textarea id="composer" placeholder="粘贴一句话、一个链接，或写下刚想到的……"></textarea>
+    <textarea id="composer" placeholder="粘贴一句话、一个链接（推文 / 知乎回答 / 文章…），或写下刚想到的……"></textarea>
     <div class="row">
       <input type="text" id="noteInput" placeholder="为什么打动我（可选）">
     </div>
@@ -272,7 +274,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261215.2100";
+const BUILD_VERSION="20261215.2200";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -507,9 +509,26 @@ async function translateBackfill(manual){
 function metaHTML(f){
   let h=`<span>${fmtDate(f.created_at)}</span>`;
   if(f.source)h+=`<span>${esc(f.source)}</span>`;
+  if(typeof f.voteup_count==="number")h+=`<span>赞同 ${f.voteup_count}</span>`;
   if(f.url)h+=`<a href="${esc(f.url)}" target="_blank" rel="noopener">原文 ↗</a>`;
   h+=transHTML(f);
   return h;
+}
+/* 长文（如知乎回答全文）默认折叠展示，全文照常存、照常可搜，点开看完整 */
+const expandedIds=new Set();
+const FOLD_AT=700;
+window.toggleFold=id=>{
+  if(expandedIds.has(id))expandedIds.delete(id);else expandedIds.add(id);
+  render();
+  if(reviewId===id){const cur=fragments.find(x=>x.id===id);if(cur)showReview(cur);}
+};
+function foldedText(f){
+  const t=displayText(f);
+  if(t.length<=FOLD_AT||expandedIds.has(f.id))return{text:t,btn:t.length>FOLD_AT?`<button type="button" class="fold-btn" onclick="toggleFold('${f.id}')">收起</button>`:""};
+  let cut=t.slice(0,FOLD_AT);
+  const nl=cut.lastIndexOf("\n");
+  if(nl>FOLD_AT*0.5)cut=cut.slice(0,nl);
+  return{text:cut+" ……",btn:`<button type="button" class="fold-btn" onclick="toggleFold('${f.id}')">展开全文（共 ${t.length} 字）</button>`};
 }
 // 图片只存远程 URL（images 数组，老碎片没有这个字段时照常显示）；失效的图片直接隐藏
 function cleanImages(list){
@@ -543,7 +562,8 @@ function sameUrl(a,b){
 function showReview(f){
   if(!f){$("reviewText").textContent="还没有碎片，先存第一条吧。";$("reviewImages").innerHTML="";$("reviewNote").textContent="";$("reviewMeta").innerHTML="";return;}
   reviewId=f.id;
-  $("reviewText").textContent=displayText(f);
+  const rf=foldedText(f);
+  $("reviewText").innerHTML=esc(rf.text)+(rf.btn?`<div>${rf.btn}</div>`:"");
   $("reviewImages").innerHTML=imagesHTML(f);
   $("reviewNote").textContent=f.note?("—— "+f.note):"";
   $("reviewMeta").innerHTML=metaHTML(f);
@@ -569,11 +589,11 @@ function shuffle(){
 function render(){
   renderStats();updateTranslateBtn();
   const q=$("searchInput").value.trim().toLowerCase();
-  const items=[...fragments].reverse().filter(f=>!q||(f.text+" "+(f.translation||"")+" "+(f.note||"")+" "+(f.source||"")).toLowerCase().includes(q));
+  const items=[...fragments].reverse().filter(f=>!q||(f.text+" "+(f.translation||"")+" "+(f.note||"")+" "+(f.source||"")+" "+(f.title||"")+" "+(f.author||"")).toLowerCase().includes(q));
   $("count").textContent="· "+fragments.length+" 条";
-  $("list").innerHTML=items.length?items.map(f=>`
+  $("list").innerHTML=items.length?items.map(f=>{const fd=foldedText(f);return `
     <div class="frag">
-      <div class="frag-text">${esc(displayText(f))}</div>
+      <div class="frag-text">${esc(fd.text)}</div>${fd.btn?`<div>${fd.btn}</div>`:""}
       ${imagesHTML(f)}
       ${f.note?`<div class="frag-note">—— ${esc(f.note)}</div>`:""}
       <div class="meta">${metaHTML(f)}</div>
@@ -581,7 +601,7 @@ function render(){
         <button class="btn-plain" onclick="editFrag('${f.id}')">编辑</button>
         <button class="btn-plain" onclick="delFrag('${f.id}')">删除</button>
       </div>
-    </div>`).join(""):'<div class="empty">没有匹配的碎片</div>';
+    </div>`;}).join(""):'<div class="empty">没有匹配的碎片</div>';
 }
 window.editFrag=async id=>{
   const f=fragments.find(x=>x.id===id);if(!f)return;
@@ -611,9 +631,166 @@ window.delFrag=async id=>{
     render();if(reviewId===id)shuffle();setStatus("已删除。");
   }catch(e){setStatus(e.message,true);}
 };
-async function fetchT(url,ms){
+async function fetchT(url,ms,opts){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||8000);
-  try{return await fetch(url,{signal:c.signal});}finally{clearTimeout(t);}
+  try{return await fetch(url,{...(opts||{}),signal:c.signal});}finally{clearTimeout(t);}
+}
+/* ---------- 知乎回答 / 文章解析 ----------
+   知乎直连有登录/反爬墙（403），浏览器端多级兜底：
+   Jina 抓 HTML → allorigins 抓页面 → 知乎 API 经 allorigins → codetabs / corsproxy 抓页面 → Jina markdown。
+   页面里优先读 __INITIAL_DATA__（entities.answers/articles，含全文 HTML、答主、赞同数、问题标题），
+   其次 DOM 选择器，最后 og 摘要（只有摘要时标注）。存问题标题+回答全文，展示折叠。 */
+function zhihuMatch(url){
+  let m=url.match(/zhihu\.com\/question\/(\d+)\/answer\/(\d+)/);
+  if(m)return{kind:"zhihu-answer",qid:m[1],id:m[2],canonical:`https://www.zhihu.com/question/${m[1]}/answer/${m[2]}`};
+  m=url.match(/zhuanlan\.zhihu\.com\/p\/(\d+)/);
+  if(m)return{kind:"zhihu-article",id:m[1],canonical:`https://zhuanlan.zhihu.com/p/${m[1]}`};
+  m=url.match(/zhihu\.com\/answer\/(\d+)/);
+  if(m)return{kind:"zhihu-answer",qid:"",id:m[1],canonical:`https://www.zhihu.com/answer/${m[1]}`};
+  return null;
+}
+function htmlToTextImages(html){
+  const box=document.createElement("div");
+  box.innerHTML=html||"";
+  box.querySelectorAll("script,style,noscript,svg,button").forEach(e=>e.remove());
+  const images=[];
+  box.querySelectorAll("img").forEach(img=>{
+    const u=img.getAttribute("data-original")||img.getAttribute("data-actualsrc")||img.getAttribute("src")||"";
+    if(/^https?:\/\//.test(u)&&!/data:image/.test(u))images.push(u);
+    img.replaceWith(document.createTextNode("\n"));
+  });
+  box.querySelectorAll("br").forEach(e=>e.replaceWith(document.createTextNode("\n")));
+  box.querySelectorAll("li").forEach(e=>e.prepend(document.createTextNode("· ")));
+  box.querySelectorAll("a").forEach(a=>{
+    let href=a.getAttribute("href")||"";
+    const tm=href.match(/link\.zhihu\.com\/\?target=([^&]+)/);
+    if(tm){try{href=decodeURIComponent(tm[1]);}catch(e){}}
+    const label=a.textContent.trim();
+    if(/^https?:\/\//.test(href)&&label&&label!==href)a.replaceWith(document.createTextNode(label+"（"+href+"）"));
+  });
+  box.querySelectorAll("p,div,li,h1,h2,h3,h4,blockquote,pre,tr,figure,figcaption").forEach(e=>e.append(document.createTextNode("\n\n")));
+  const text=(box.textContent||"").replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+  return{text,images:cleanImages(images)};
+}
+function zhihuBuild(zm,title,author,voteup,body,images,partial){
+  if(!body&&!title)return null;
+  const head=zm.kind==="zhihu-article"
+    ?`【文章】${title||"（无标题）"}`
+    :`【问题】${title||"（问题标题未解析到）"}\n\n【回答】${author||"知乎用户"}${typeof voteup==="number"?`（赞同 ${voteup}）`:""}`;
+  const text=head+(body?"\n\n"+body:"")+(partial?"\n\n（知乎反爬，只解析到摘要，全文点原文看）":"");
+  return{text,source:"知乎"+(author?" · "+author:""),url:zm.canonical,images:cleanImages(images),
+    kind:zm.kind,title:title||"",author:author||"",
+    ...(typeof voteup==="number"?{voteup_count:voteup}:{}),partial:!!partial};
+}
+function zhihuFromInitialData(doc,zm){
+  const el=doc.querySelector("#js-initialData");
+  if(!el)return null;
+  let data;try{data=JSON.parse(el.textContent);}catch(e){return null;}
+  const ent=(data.initialState&&data.initialState.entities)||data.entities||{};
+  const users=ent.users||{};
+  const resolveAuthor=a=>{
+    if(!a)return"";
+    if(typeof a==="string")return users[a]?.name||"";
+    return a.name||users[a.id]?.name||"";
+  };
+  if(zm.kind==="zhihu-answer"){
+    const ans=(ent.answers||{})[zm.id]||Object.values(ent.answers||{})[0];
+    if(!ans||!ans.content)return null;
+    const q=ans.question||{};
+    const qid=(typeof q==="object"&&q.id)||(typeof q==="string"&&q)||zm.qid;
+    const title=(typeof q==="object"&&q.title)||(ent.questions||{})[qid]?.title||"";
+    const{ text,images}=htmlToTextImages(ans.content);
+    const vote=typeof ans.voteupCount==="number"?ans.voteupCount:(typeof ans.voteup_count==="number"?ans.voteup_count:undefined);
+    return zhihuBuild(zm,title,resolveAuthor(ans.author),vote,text,images,false);
+  }
+  const art=(ent.articles||{})[zm.id]||Object.values(ent.articles||{})[0];
+  if(!art||!art.content)return null;
+  const{ text,images}=htmlToTextImages(art.content);
+  const vote=typeof art.voteupCount==="number"?art.voteupCount:(typeof art.voteup_count==="number"?art.voteup_count:undefined);
+  return zhihuBuild(zm,art.title||"",resolveAuthor(art.author),vote,text,images,false);
+}
+function zhihuFromDOM(doc,zm){
+  const ogT=doc.querySelector('meta[property="og:title"]')?.content||doc.title||"";
+  const ogD=doc.querySelector('meta[property="og:description"]')?.content||doc.querySelector('meta[name="description"]')?.content||"";
+  let title="",author="";
+  const tm=ogT.match(/^(.+?)\s*-\s*(.+?)的回答\s*-\s*知乎/);
+  if(tm){title=tm[1].trim();author=tm[2].trim();}
+  else title=ogT.replace(/\s*-\s*知乎\s*$/,"").trim();
+  const qEl=doc.querySelector(".QuestionHeader-title,h1");
+  if(zm.kind==="zhihu-answer"&&qEl&&qEl.textContent.trim())title=qEl.textContent.trim();
+  const aEl=doc.querySelector(".AuthorInfo-name,.UserLink-link,.Post-Author .AuthorInfo-name");
+  if(aEl&&aEl.textContent.trim())author=aEl.textContent.trim();
+  const bodyEl=doc.querySelector(".AnswerItem .RichContent-inner,.AnswerItem .RichText,.Post-RichTextContainer .RichText,.RichText.ztext,.Post-content");
+  if(bodyEl&&bodyEl.textContent.trim().length>30){
+    const{ text,images}=htmlToTextImages(bodyEl.innerHTML);
+    let vote;
+    const vEl=doc.querySelector(".VoteButton--up,.ContentItem-actions .VoteButton");
+    const vm=vEl&&vEl.textContent.replace(/,/g,"").match(/(\d+(?:\.\d+)?)\s*(万)?/);
+    if(vm)vote=Math.round(parseFloat(vm[1])*(vm[2]?10000:1));
+    return zhihuBuild(zm,title,author,vote,text,images,false);
+  }
+  if(title&&ogD)return zhihuBuild(zm,title,author,undefined,ogD.replace(/…+$/,""),[],true);
+  return null;
+}
+function zhihuFromHTML(html,zm){
+  if(!html||html.length<200)return null;
+  if(/安全验证|请完成验证|captcha/i.test(html)&&!html.includes("js-initialData"))return null;
+  const doc=new DOMParser().parseFromString(html,"text/html");
+  return zhihuFromInitialData(doc,zm)||zhihuFromDOM(doc,zm);
+}
+async function parseZhihu(zm){
+  const pageRoutes=[
+    {name:"jina-html",run:async()=>{const r=await fetchT("https://r.jina.ai/"+zm.canonical,18000,{headers:{"X-Return-Format":"html"}});return r.ok?r.text():"";}},
+    {name:"allorigins",run:async()=>{const r=await fetchT("https://api.allorigins.win/raw?url="+encodeURIComponent(zm.canonical),12000);return r.ok?r.text():"";}},
+    {name:"codetabs",run:async()=>{const r=await fetchT("https://api.codetabs.com/v1/proxy?quest="+encodeURIComponent(zm.canonical),12000);return r.ok?r.text():"";}},
+    {name:"corsproxy",run:async()=>{const r=await fetchT("https://corsproxy.io/?url="+encodeURIComponent(zm.canonical),10000);return r.ok?r.text():"";}},
+  ];
+  let partial=null;
+  for(const route of pageRoutes){
+    try{
+      const got=zhihuFromHTML(await route.run(),zm);
+      if(got&&!got.partial)return got;
+      if(got&&!partial)partial=got;
+    }catch(e){}
+    // 知乎 API 经 allorigins（页面路线只拿到摘要时也试，API 有全文）
+    if(route.name==="allorigins"){
+      try{
+        const apiUrl=zm.kind==="zhihu-answer"
+          ?`https://www.zhihu.com/api/v4/answers/${zm.id}?include=content,author,voteup_count,question,created_time`
+          :`https://www.zhihu.com/api/v4/articles/${zm.id}?include=content,author,voteup_count,title,created_time`;
+        const r=await fetchT("https://api.allorigins.win/raw?url="+encodeURIComponent(apiUrl),10000);
+        if(r.ok){
+          const d=JSON.parse(await r.text());
+          if(d&&d.content){
+            const{ text,images}=htmlToTextImages(d.content);
+            const title=zm.kind==="zhihu-answer"?(d.question?.title||""):(d.title||"");
+            const got=zhihuBuild(zm,title,d.author?.name||"",typeof d.voteup_count==="number"?d.voteup_count:undefined,text,images,false);
+            if(got)return got;
+          }
+        }
+      }catch(e){}
+    }
+  }
+  if(partial)return partial;
+  // 最后兜底：Jina markdown（可能混入页面其他文字，截取标题后主体并限长）
+  try{
+    const r=await fetchT("https://r.jina.ai/"+zm.canonical,18000);
+    if(r.ok){
+      const md=await r.text();
+      const titleM=md.match(/^Title:\s*(.+)$/m);
+      let title=titleM?titleM[1].trim():"",author="";
+      const tm=title.match(/^(.+?)\s*-\s*(.+?)的回答\s*-\s*知乎/);
+      if(tm){title=tm[1].trim();author=tm[2].trim();}
+      else title=title.replace(/\s*-\s*知乎\s*$/,"");
+      let body=md.replace(/^Title:.*$/m,"").replace(/^URL Source:.*$/m,"").replace(/^Markdown Content:\s*$/m,"");
+      const images=[...body.matchAll(/!\[[^\]]*\]\((https?:[^)\s]+)\)/g)].map(x=>x[1]);
+      body=body.replace(/!\[[^\]]*\]\([^)]*\)/g,"").replace(/\[([^\]]+)\]\([^)]*\)/g,"$1")
+        .split("\n").filter(l=>!/^(登录|注册|关注|赞同|反对|评论|分享|收藏|喜欢|写回答|写文章|首页|会员|发现|等你来答|切换模式)/.test(l.trim()))
+        .join("\n").replace(/\n{3,}/g,"\n\n").trim();
+      if(title&&body.length>120)return zhihuBuild(zm,title,author,undefined,body.slice(0,20000),images,false);
+    }
+  }catch(e){}
+  return{text:"",source:"知乎",url:zm.canonical,images:[],kind:zm.kind,title:"",author:"",partial:true};
 }
 // FxTwitter: tweet.media.photos[].url / media.all[]；VxTwitter: media_extended[] / mediaURLs[]
 function tweetImages(t,d){
@@ -625,6 +802,8 @@ function tweetImages(t,d){
   return cleanImages(urls);
 }
 async function parseLink(url){
+  const zm=zhihuMatch(url);
+  if(zm)return parseZhihu(zm);
   const m=url.match(/(?:x\.com|twitter\.com)\/(?:#!\/)?(\w+)\/status(?:es)?\/(\d+)/);
   if(m){
     for(const base of["https://api.fxtwitter.com/status/","https://api.vxtwitter.com/Twitter/status/"]){
@@ -671,18 +850,21 @@ $("composer").addEventListener("input",async()=>{
   const v=$("composer").value.trim();
   const seq=++parseSeq;
   const urlMatch=v.match(/https?:\/\/[^\s]+/);
-  if(urlMatch&&v===urlMatch[0]){
-    if(pendingLink&&pendingLink.rawUrl===v)return; // 这条链接已解析过（如纯图片推文，正文为空时输入框仍是链接）
-    parsing=true;setStatus("正在解析链接…（也可以直接点「存下」，解析会在后台队列里完成）");
+  // 纯链接，或知乎分享文本（标题一行+链接）：都解析
+  const shareRest=urlMatch?v.replace(urlMatch[0],"").trim():"";
+  const isShare=!!(urlMatch&&shareRest&&zhihuMatch(urlMatch[0])&&shareRest.length<300);
+  if(urlMatch&&(v===urlMatch[0]||isShare)){
+    if(pendingLink&&pendingLink.rawUrl===urlMatch[0])return; // 这条链接已解析过（如纯图片推文，正文为空时输入框仍是链接）
+    parsing=true;setStatus(zhihuMatch(urlMatch[0])?"正在解析知乎（问题+回答全文）…也可以直接点「存下」，解析会在后台队列里完成。":"正在解析链接…（也可以直接点「存下」，解析会在后台队列里完成）");
     const p=await parseLink(urlMatch[0]);
     if(seq!==parseSeq)return; // 解析期间用户已改动输入，以最新一次为准
     parsing=false;
-    pendingLink={...p,rawUrl:v};
+    pendingLink={...p,rawUrl:urlMatch[0]};
     pendingImages=cleanImages(p.images);renderImagePreview();
     if(p.text)$("composer").value=p.text;
     if(p.source&&!$("sourceInput").value)$("sourceInput").value=p.source;
     setStatus(p.text
-      ?(pendingImages.length?`已解析原文和 ${pendingImages.length} 张图片，点「存下」即可。`:"已解析原文，点「存下」即可。")
+      ?(p.partial?"只解析到摘要（知乎反爬），点「存下」先存，之后重存同一链接可补全文。":(pendingImages.length?`已解析原文和 ${pendingImages.length} 张图片，点「存下」即可。`:"已解析原文，点「存下」即可。"))
       :(pendingImages.length?"已解析到图片，正文可手动补，点「存下」即可。":"没能解析正文，将只保存链接本身，可手动补文字。"));
   }else if(!v){
     parsing=false;clearPending();setStatus("");
@@ -739,14 +921,17 @@ async function processQueue(){
 async function runFragmentJob(job){
   const p=job.payload;
   let text=p.text,note=p.note,source=p.source,url=p.url,images=cleanImages(p.images);
+  let extra={kind:p.kind||"",title:p.title||"",author:p.author||"",voteup_count:p.voteup_count,partial:!!p.partial};
   if(p.needsParse&&p.rawUrl){
-    job.message="正在解析链接…";renderQueue();
+    job.message=zhihuMatch(p.rawUrl)?"正在解析知乎（问题+回答全文）…":"正在解析链接…";renderQueue();
     const parsed=await parseLink(p.rawUrl);
     if(job.cancelRequested)return;
     url=parsed.url||p.rawUrl;
     if(!text||text===p.rawUrl)text=parsed.text||url;
     if(!source)source=parsed.source||"";
     images=cleanImages([...images,...(parsed.images||[])]);
+    extra={kind:parsed.kind||extra.kind,title:parsed.title||extra.title,author:parsed.author||extra.author,
+      voteup_count:typeof parsed.voteup_count==="number"?parsed.voteup_count:extra.voteup_count,partial:!!parsed.partial};
     job.done=1;renderQueue();
   }
   if(!text&&url)text=url;
@@ -761,6 +946,10 @@ async function runFragmentJob(job){
   job.message="存入你的仓库中…";renderQueue();
   const entry={id:p.entryId,text,note,source,url,
     ...(images.length?{images}:{}),
+    ...(extra.kind?{kind:extra.kind}:{}),
+    ...(extra.title?{title:extra.title}:{}),
+    ...(extra.author?{author:extra.author}:{}),
+    ...(typeof extra.voteup_count==="number"?{voteup_count:extra.voteup_count}:{}),
     ...(translation?{translation,translation_lang:translationLang}:{}),
     created_at:p.created_at,submittedAt:p.submittedAt||p.created_at,review_count:0};
   let outcome="added";
@@ -772,6 +961,16 @@ async function runFragmentJob(job){
         const merged=cleanImages([...(exist.images||[]),...images]);
         let changed=false;
         if(images.length&&merged.length>(exist.images||[]).length){exist.images=merged;changed=true;}
+        // 之前只存到链接/摘要、这次解析到更完整的全文时，补上正文与元信息
+        if(text&&text.length>(exist.text||"").length+40&&(!exist.text||exist.text===exist.url||/只解析到摘要/.test(exist.text)||extra.kind)){
+          exist.text=text;changed=true;
+          if(source)exist.source=source;
+          if(extra.kind)exist.kind=extra.kind;
+          if(extra.title)exist.title=extra.title;
+          if(extra.author)exist.author=extra.author;
+          if(typeof extra.voteup_count==="number")exist.voteup_count=extra.voteup_count;
+          delete exist.translation;delete exist.translation_lang;
+        }
         if(translation&&!exist.translation){exist.translation=translation;exist.translation_lang=translationLang;changed=true;}
         if(changed){outcome="filled";return list;}
         outcome="duplicate";return null;
@@ -781,7 +980,9 @@ async function runFragmentJob(job){
     return list;
   });
   job.summary=outcome==="duplicate"?"这条链接已经存过了，不重复存。"
-    :outcome==="filled"?"这条链接已存过，已把缺的内容补上。":(translation?"存好了，已翻译成中文。":"存好了。");
+    :outcome==="filled"?"这条链接已存过，已把缺的内容补上。"
+    :extra.partial?"存好了，但知乎只解析到摘要，之后重存同一链接可补全文。"
+    :(translation?"存好了，已翻译成中文。":"存好了。");
   render();
 }
 function renderQueue(){
@@ -870,13 +1071,19 @@ $("saveBtn").onclick=()=>{
   const note=$("noteInput").value.trim(),source=$("sourceInput").value.trim();
   const urlMatch=text.match(/https?:\/\/[^\s]+/);
   const pureUrl=urlMatch&&text===urlMatch[0]?urlMatch[0]:"";
+  // 知乎分享文本（标题一行+链接）也当链接提交，解析在后台完成
+  const shareRest=urlMatch?text.replace(urlMatch[0],"").trim():"";
+  const shareUrl=urlMatch&&shareRest&&zhihuMatch(urlMatch[0])&&shareRest.length<300?urlMatch[0]:"";
+  const linkUrl=pureUrl||shareUrl;
   // 纯链接且还没解析完（或解析结果未就绪）：解析放进后台任务，不阻塞提交
-  const needsParse=!!pureUrl&&!(pendingLink&&pendingLink.rawUrl===pureUrl);
-  const url=pendingLink?pendingLink.url:(pureUrl||"");
+  const needsParse=!!linkUrl&&!(pendingLink&&pendingLink.rawUrl===linkUrl);
+  const url=pendingLink?pendingLink.url:(linkUrl||"");
   if(!text&&!url){setStatus("先写点什么，或者粘贴一个链接。",true);return;}
   const submittedAt=new Date().toISOString();
-  const payload={text,note,source,url,images:cleanImages(pendingImages),
-    rawUrl:pureUrl||url,needsParse,
+  const payload={text:needsParse&&shareUrl?"":text,note,source,url,images:cleanImages(pendingImages),
+    rawUrl:linkUrl||url,needsParse,
+    kind:pendingLink?.kind||"",title:pendingLink?.title||"",author:pendingLink?.author||"",
+    voteup_count:pendingLink?.voteup_count,partial:!!pendingLink?.partial,
     entryId:Date.now().toString(36)+Math.random().toString(36).slice(2,6),
     created_at:submittedAt,submittedAt};
   // 立刻清空输入区，可以马上提交下一条；作废进行中的预览解析，避免它回填已清空的输入框
@@ -1026,7 +1233,7 @@ $("translateAllBtn").onclick=()=>translateBackfill(true);
 $("searchInput").addEventListener("input",render);
 $("exportBtn").onclick=()=>{
   const md="# 碎片收件箱\n\n"+[...fragments].reverse().map(f=>
-    `## ${fmtDate(f.created_at)}\n\n${f.translation?f.translation+"\n\n原文（"+langName(f.translation_lang)+"）：\n"+f.text:f.text}\n`+(f.images&&f.images.length?f.images.map(u=>`\n![图片](${u})\n`).join(""):"")+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
+    `## ${fmtDate(f.created_at)}${f.title?" · "+f.title:""}\n\n${f.translation?f.translation+"\n\n原文（"+langName(f.translation_lang)+"）：\n"+f.text:f.text}\n`+(f.images&&f.images.length?f.images.map(u=>`\n![图片](${u})\n`).join(""):"")+(f.note?`\n> ${f.note}\n`:"")+(f.source?`\n— ${f.source}`:"")+(typeof f.voteup_count==="number"?`（赞同 ${f.voteup_count}）`:"")+(f.url?` [原文](${f.url})`:"")+"\n").join("\n");
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([md],{type:"text/markdown"}));
   a.download="fragments.md";a.click();URL.revokeObjectURL(a.href);
