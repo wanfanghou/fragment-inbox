@@ -274,7 +274,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;letter-spacing:.3em;m
 <script>
 // 每次部署新版时，必须同时更新这里的 BUILD_VERSION 和仓库根目录的 version.json（两者保持一致）。
 // 页面打开/回到前台时会自动检查 version.json，发现新版本就提示刷新，解决 iPhone 缓存旧版的问题。
-const BUILD_VERSION="20261215.2200";
+const BUILD_VERSION="20261216.1708";
 let updateBannerShown=false;
 async function checkForUpdate(){
   if(updateBannerShown)return;
@@ -649,14 +649,40 @@ function zhihuMatch(url){
   if(m)return{kind:"zhihu-answer",qid:"",id:m[1],canonical:`https://www.zhihu.com/answer/${m[1]}`};
   return null;
 }
+/* 知乎图片过滤：只留回答/文章正文图，扔 logo/icon/avatar/站点图。
+   正文图在 *.zhimg.com（v2-<hash>_r/_b/_hd/_720w 等）；头像同域名但后缀 _xs/_s/_m/_l/_xl；
+   站点图在 zhihu.com/static.zhihu.com 或路径含 logo/icon/avatar/heifetz/assets。
+   strict=true 用于整页抓取（Jina markdown 混入页眉页脚），只认 zhimg 正文图。 */
+function filterZhihuImages(list,strict){
+  const rank=u=>/_r\./.test(u)?5:/_1440w\./.test(u)?4:/(_b|_hd|_qhd|_fhd)\./.test(u)?3:/_720w\./.test(u)?2:1;
+  const byKey=new Map();
+  for(const u of list||[]){
+    if(typeof u!=="string"||!/^https?:\/\//.test(u))continue;
+    let p;try{p=new URL(u);}catch(e){continue;}
+    const host=p.hostname.toLowerCase(),path=decodeURIComponent(p.pathname).toLowerCase();
+    if(/(^|\.)zhihu\.com$/.test(host))continue; // 站点自身资源（logo/徽章/适老化图标等）
+    if(/logo|icon|avatar|favicon|badge|sprite|emoji|placeholder|heifetz|\/assets\/|适老|无障碍/.test(path))continue;
+    if(/\/v2-[a-z0-9]+_(xs|s|m|l|xl)\.(jpe?g|png|webp|gif)$/.test(path))continue; // 头像小图后缀
+    const isZhimg=/(^|\.)zhimg\.com$/.test(host);
+    if(strict&&!isZhimg)continue;
+    const hash=(path.match(/\/v2-([a-z0-9]+)/)||[])[1];
+    const key=hash?"v2-"+hash:host+path;
+    const prev=byKey.get(key);
+    if(!prev||rank(u)>rank(prev))byKey.set(key,u); // 同一张图多个尺寸只留最大
+  }
+  return cleanImages([...byKey.values()]);
+}
 function htmlToTextImages(html){
   const box=document.createElement("div");
   box.innerHTML=html||"";
-  box.querySelectorAll("script,style,noscript,svg,button").forEach(e=>e.remove());
+  box.querySelectorAll("script,style,noscript,svg,button,header,footer,nav,aside").forEach(e=>e.remove());
   const images=[];
   box.querySelectorAll("img").forEach(img=>{
+    const junkEl=img.closest(".Avatar,.AuthorInfo,.UserLink,[class*='avatar' i],[class*='logo' i],[class*='icon' i]");
+    const w=parseInt(img.getAttribute("width")||"",10),h=parseInt(img.getAttribute("height")||"",10);
+    const tiny=(w&&w<=64)&&(h&&h<=64);
     const u=img.getAttribute("data-original")||img.getAttribute("data-actualsrc")||img.getAttribute("src")||"";
-    if(/^https?:\/\//.test(u)&&!/data:image/.test(u))images.push(u);
+    if(!junkEl&&!tiny&&/^https?:\/\//.test(u)&&!/data:image/.test(u))images.push(u);
     img.replaceWith(document.createTextNode("\n"));
   });
   box.querySelectorAll("br").forEach(e=>e.replaceWith(document.createTextNode("\n")));
@@ -670,15 +696,17 @@ function htmlToTextImages(html){
   });
   box.querySelectorAll("p,div,li,h1,h2,h3,h4,blockquote,pre,tr,figure,figcaption").forEach(e=>e.append(document.createTextNode("\n\n")));
   const text=(box.textContent||"").replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
-  return{text,images:cleanImages(images)};
+  return{text,images:filterZhihuImages(images,false)};
 }
 function zhihuBuild(zm,title,author,voteup,body,images,partial){
+  if(/^(知乎|zhihu)(\s*[-–—].*)?$/i.test((title||"").trim())||/有问题，就会/.test(title||""))title=""; // 站点通用标题，不是问题标题
+  if(author==="知乎用户")author="";
   if(!body&&!title)return null;
   const head=zm.kind==="zhihu-article"
     ?`【文章】${title||"（无标题）"}`
-    :`【问题】${title||"（问题标题未解析到）"}\n\n【回答】${author||"知乎用户"}${typeof voteup==="number"?`（赞同 ${voteup}）`:""}`;
+    :`【问题】${title||"（问题标题未解析到）"}\n\n【回答】${author||""}${typeof voteup==="number"?`（赞同 ${voteup}）`:""}`;
   const text=head+(body?"\n\n"+body:"")+(partial?"\n\n（知乎反爬，只解析到摘要，全文点原文看）":"");
-  return{text,source:"知乎"+(author?" · "+author:""),url:zm.canonical,images:cleanImages(images),
+  return{text,source:"知乎"+(author?" · "+author:""),url:zm.canonical,images:filterZhihuImages(images,false),
     kind:zm.kind,title:title||"",author:author||"",
     ...(typeof voteup==="number"?{voteup_count:voteup}:{}),partial:!!partial};
 }
@@ -783,7 +811,8 @@ async function parseZhihu(zm){
       if(tm){title=tm[1].trim();author=tm[2].trim();}
       else title=title.replace(/\s*-\s*知乎\s*$/,"");
       let body=md.replace(/^Title:.*$/m,"").replace(/^URL Source:.*$/m,"").replace(/^Markdown Content:\s*$/m,"");
-      const images=[...body.matchAll(/!\[[^\]]*\]\((https?:[^)\s]+)\)/g)].map(x=>x[1]);
+      // 整页 markdown 混入页眉页脚图（logo/徽章/图标/头像），只认 zhimg 正文图
+      const images=filterZhihuImages([...body.matchAll(/!\[[^\]]*\]\((https?:[^)\s]+)\)/g)].map(x=>x[1]),true);
       body=body.replace(/!\[[^\]]*\]\([^)]*\)/g,"").replace(/\[([^\]]+)\]\([^)]*\)/g,"$1")
         .split("\n").filter(l=>!/^(登录|注册|关注|赞同|反对|评论|分享|收藏|喜欢|写回答|写文章|首页|会员|发现|等你来答|切换模式)/.test(l.trim()))
         .join("\n").replace(/\n{3,}/g,"\n\n").trim();
@@ -840,11 +869,17 @@ function renderImagePreview(){
   const box=$("imagePreview");
   if(!pendingImages.length){box.classList.add("hidden");box.innerHTML="";return;}
   box.classList.remove("hidden");
-  box.innerHTML=`<div class="preview-label">将附带 ${pendingImages.length} 张图片（点 × 可移除）</div><div class="preview-grid">`+
+  box.innerHTML=`<div class="preview-label">图片 · ${pendingImages.length}</div><div class="preview-grid">`+
     pendingImages.map((u,i)=>`<div class="preview-item"><a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="" referrerpolicy="no-referrer" onerror="this.closest('.preview-item').classList.add('img-broken')"></a><button type="button" class="preview-remove" title="移除这张图片" onclick="removePendingImage(${i})">×</button></div>`).join("")+
     "</div>";
 }
-window.removePendingImage=i=>{pendingImages.splice(i,1);renderImagePreview();};
+window.removePendingImage=i=>{
+  pendingImages.splice(i,1);renderImagePreview();
+  // 状态行计数与预览同步，避免「已解析 6 张 / 预览 5 张」不一致
+  const el=$("status");
+  if(/已解析原文和 \d+ 张图片/.test(el.textContent))
+    el.textContent=pendingImages.length?`已解析原文和 ${pendingImages.length} 张图片，点「存下」即可。`:"已解析原文，点「存下」即可。";
+};
 function clearPending(){pendingLink=null;pendingImages=[];renderImagePreview();}
 $("composer").addEventListener("input",async()=>{
   const v=$("composer").value.trim();
